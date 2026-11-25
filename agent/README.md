@@ -23,8 +23,8 @@ credentials can call `search_products` too (see [Connect an MCP client](#connect
 | Resource | Notes |
 |---|---|
 | Lambda security group + one ingress rule on the cluster's security group | 5432 from the Lambda only |
-| `bedrock-runtime` and `secretsmanager` interface endpoints, private DNS | Only when `CreateVpcEndpoints=true`; one AZ (the first subnet) to halve the hourly cost |
-| `search_products` Lambda function and its role | `python3.13`, `arm64`, in the cluster's VPC; may invoke the embedding model and, when `RerankModelId` is set, the rerank model |
+| `bedrock-runtime` interface endpoint, private DNS | Only when `CreateVpcEndpoints=true`; one AZ (the first subnet) to halve the hourly cost |
+| `search_products` Lambda function and its role | `python3.13`, `arm64`, in the cluster's VPC; may sign in to the cluster only as `DbUser` (`rds-db:connect`), invoke the embedding model and, when `RerankModelId` is set, the rerank model |
 | AgentCore Gateway (`AWS_IAM` inbound auth) and its Lambda target | Tool `catalog___search_products` |
 | AgentCore Runtime and its role | Direct code deployment, `PYTHON_3_13`, `PlatformVersion: V1`, `PUBLIC` network mode |
 
@@ -62,10 +62,13 @@ field when they parse the response, so `get_runtime.py` reads it from the raw re
 
 - The walkthrough's Aurora PostgreSQL cluster with Steps 1 to 5 done: `products` with its BM25
   and HNSW indexes, and `hybrid_search()` created.
-- At least two private subnets in the cluster's VPC, and a Secrets Manager secret with
-  `username` and `password` keys for the database. Point it at a role that can only `SELECT`
-  from `products` and `EXECUTE` `hybrid_search()`, not the master user. The Lambda also opens
-  every connection read-only with a 15-second statement timeout.
+- At least two private subnets in the cluster's VPC.
+- IAM database authentication enabled on the cluster (`--enable-iam-database-authentication`)
+  and the read-only role from `sql/09_search_role.sql`. The role can read `products` and run
+  `hybrid_search()`, no other walkthrough table, and it can't write. It has no password: the
+  Lambda generates a 15-minute IAM authentication token for each connection, so there is no
+  secret to store or rotate. The Lambda also opens every connection read-only with a 15-second
+  statement timeout.
 - Model access in Amazon Bedrock for the two model IDs above in your Region.
 - An S3 bucket you own in the same Region for the code packages.
 - AWS CLI v2, `uv 0.11.21`, `zip`, and permission to create IAM roles (`CAPABILITY_NAMED_IAM`).
@@ -80,8 +83,13 @@ field when they parse the response, so `get_runtime.py` reads it from the raw re
    export VPC_ID=vpc-... SUBNET_IDS=subnet-...,subnet-...
    export DB_SECURITY_GROUP_ID=sg-...
    export CLUSTER_ENDPOINT=my-cluster.cluster-xxxx.us-east-1.rds.amazonaws.com
-   export DB_SECRET_ARN=arn:aws:secretsmanager:us-east-1:111122223333:secret:my-db-secret-AbCdEf
+   export DB_CLUSTER_RESOURCE_ID=$(aws rds describe-db-clusters --db-cluster-identifier my-cluster \
+     --query 'DBClusters[0].DbClusterResourceId' --output text)
    ```
+
+   `DB_USER` defaults to `search_tool`. For the preview, add
+   `--endpoint-url https://rds-preview.us-east-2.amazonaws.com` to the `describe-db-clusters`
+   call.
 
    For the Aurora PostgreSQL 19 preview in US East (Ohio), set `AWS_REGION=us-east-2` and
    `RERANK_MODEL_ID=""`: Cohere Rerank 3.5 is not available in Amazon Bedrock there, and the
@@ -102,10 +110,9 @@ field when they parse the response, so `get_runtime.py` reads it from the raw re
    ```
 
    This runs `aws cloudformation deploy` with the values above and the keys `build.sh` wrote to
-   `build.env`. In the VPC from the repository's `infra/network.yaml`, which already has a
-   Secrets Manager endpoint, set `CREATE_SECRETSMANAGER_ENDPOINT=false`. Set
-   `CREATE_VPC_ENDPOINTS=false` if the VPC already has `bedrock-runtime` and
-   `secretsmanager` endpoints or reaches them through a NAT gateway.
+   `build.env`. Set `CREATE_VPC_ENDPOINTS=false` if the VPC already has a `bedrock-runtime`
+   endpoint or reaches Bedrock through a NAT gateway. The IAM token is signed locally, so the
+   Lambda needs no endpoint for Amazon RDS or Secrets Manager.
 
 ## Invoke the agent from the command line
 

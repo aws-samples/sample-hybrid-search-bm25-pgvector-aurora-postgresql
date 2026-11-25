@@ -9,7 +9,8 @@ Three steps, as in the architecture diagram:
   05 rerank those candidates with Cohere Rerank 3.5 and keep the best `limit`.
 Set RERANK_MODEL_ID to an empty string to skip step 05, for Regions without the rerank model.
 TLS is verify-full against the cluster hostname, using the CA bundle packaged as
-rds-ca-bundle.pem. The database credentials are read from Secrets Manager at first use.
+rds-ca-bundle.pem. The function signs in as the read-only DB_USER role (sql/09_search_role.sql)
+with a short-lived IAM authentication token generated for each connection; no password exists.
 """
 
 import json
@@ -22,7 +23,8 @@ from psycopg.rows import dict_row
 
 DB_HOST = os.environ["DB_HOST"]
 DB_NAME = os.environ.get("DB_NAME", "postgres")
-DB_SECRET_ID = os.environ["DB_SECRET_ID"]
+DB_USER = os.environ["DB_USER"]
+DB_PORT = 5432
 EMBED_MODEL_ID = os.environ["EMBED_MODEL_ID"]
 RERANK_MODEL_ID = os.environ.get("RERANK_MODEL_ID", "")
 RERANK_CANDIDATES = 50
@@ -41,17 +43,13 @@ SEARCH_SQL = (
 )
 
 bedrock = boto3.client("bedrock-runtime")
-secrets = boto3.client("secretsmanager")
-_credentials: dict | None = None
+rds = boto3.client("rds")
 
 
 def database_credentials() -> dict:
-    """Return the username and password from Secrets Manager, cached for the warm container."""
-    global _credentials
-    if _credentials is None:
-        secret = json.loads(secrets.get_secret_value(SecretId=DB_SECRET_ID)["SecretString"])
-        _credentials = {"user": secret["username"], "password": secret["password"]}
-    return _credentials
+    """Return the read-only role and a fresh IAM authentication token (valid 15 minutes)."""
+    token = rds.generate_db_auth_token(DBHostname=DB_HOST, Port=DB_PORT, DBUsername=DB_USER)
+    return {"user": DB_USER, "password": token}
 
 
 def embed_query(text: str) -> str:
@@ -121,6 +119,7 @@ def search(query: str, limit: int, keyword: float, semantic: float) -> list[dict
     depth = RERANK_CANDIDATES if RERANK_MODEL_ID else limit
     with psycopg.connect(
         host=DB_HOST,
+        port=DB_PORT,
         dbname=DB_NAME,
         sslmode="verify-full",
         sslrootcert=CA_BUNDLE,

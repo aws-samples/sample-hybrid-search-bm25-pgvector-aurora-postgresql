@@ -14,7 +14,7 @@ os.environ.update({
     "AWS_REGION": "us-east-1",
     "AWS_DEFAULT_REGION": "us-east-1",
     "DB_HOST": "cluster.example.invalid",
-    "DB_SECRET_ID": "arn:aws:secretsmanager:us-east-1:111122223333:secret:test-AbCdEf",
+    "DB_USER": "search_tool",
     "EMBED_MODEL_ID": "us.cohere.embed-v4:0",
 })
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lambda"))
@@ -83,3 +83,18 @@ def test_rerank_reorders_and_keeps_the_limit(monkeypatch):
     assert [r["product_id"] for r in out] == [3, 0]
     assert out[0]["rerank_score"] == 1.0 and out[0]["keyword_rank"] == 3
     assert fake.request["top_n"] == 2 and fake.request["documents"] == [f"doc {i}" for i in range(4)]
+
+
+def test_credentials_are_a_fresh_iam_token_for_the_read_only_role(monkeypatch):
+    calls = []
+
+    def fake_token(**kwargs):
+        calls.append(kwargs)
+        return f"token-{len(calls)}"
+
+    monkeypatch.setattr(handler.rds, "generate_db_auth_token", fake_token)
+    first, second = handler.database_credentials(), handler.database_credentials()
+    assert first == {"user": "search_tool", "password": "token-1"}
+    assert second["password"] == "token-2"
+    assert calls[0] == {"DBHostname": "cluster.example.invalid", "Port": 5432,
+                        "DBUsername": "search_tool"}

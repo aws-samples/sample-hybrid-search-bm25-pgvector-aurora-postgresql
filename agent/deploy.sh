@@ -7,8 +7,8 @@
 #
 # Required environment (see agent/README.md):
 #   STACK_NAME VPC_ID SUBNET_IDS (comma-separated) DB_SECURITY_GROUP_ID CLUSTER_ENDPOINT
-#   DB_SECRET_ARN; optional DB_NAME (postgres), CREATE_VPC_ENDPOINTS (true, bedrock-runtime),
-#   CREATE_SECRETSMANAGER_ENDPOINT (true; false with network.yaml), RESOURCE_PREFIX,
+#   DB_CLUSTER_RESOURCE_ID; optional DB_USER (search_tool), DB_NAME (postgres),
+#   CREATE_VPC_ENDPOINTS (true, bedrock-runtime), RESOURCE_PREFIX,
 #   RERANK_MODEL_ID (cohere.rerank-v3-5:0; set it empty to skip reranking)
 set -euo pipefail
 
@@ -48,9 +48,9 @@ source "$HERE/build.env"
   --parameter-overrides \
     VpcId="${VPC_ID:?}" SubnetIds="${SUBNET_IDS:?}" \
     DbSecurityGroupId="${DB_SECURITY_GROUP_ID:?}" ClusterEndpoint="${CLUSTER_ENDPOINT:?}" \
-    DbSecretArn="${DB_SECRET_ARN:?}" DbName="${DB_NAME:-postgres}" \
+    DbClusterResourceId="${DB_CLUSTER_RESOURCE_ID:?}" DbUser="${DB_USER:-search_tool}" \
+    DbName="${DB_NAME:-postgres}" \
     CreateVpcEndpoints="${CREATE_VPC_ENDPOINTS:-true}" \
-    CreateSecretsManagerEndpoint="${CREATE_SECRETSMANAGER_ENDPOINT:-true}" \
     ResourcePrefix="${RESOURCE_PREFIX:-hybrid-search}" \
     ArtifactBucket="$ARTIFACT_BUCKET" LambdaCodeKey="$LAMBDA_CODE_KEY" \
     RuntimeCodeKey="$RUNTIME_CODE_KEY" RuntimePlatformVersion="$EXPECTED_PLATFORM" \

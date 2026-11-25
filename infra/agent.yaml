@@ -8,9 +8,10 @@ Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: {default: Aurora PostgreSQL}
-        Parameters: [VpcId, SubnetIds, DbSecurityGroupId, ClusterEndpoint, DbSecretArn, DbName]
+        Parameters: [VpcId, SubnetIds, DbSecurityGroupId, ClusterEndpoint, DbClusterResourceId,
+                     DbUser, DbName]
       - Label: {default: Network}
-        Parameters: [CreateVpcEndpoints, CreateSecretsManagerEndpoint]
+        Parameters: [CreateVpcEndpoints]
       - Label: {default: Code packages (from build.sh)}
         Parameters: [ArtifactBucket, LambdaCodeKey, RuntimeCodeKey]
       - Label: {default: Models and platform}
@@ -32,9 +33,18 @@ Parameters:
   ClusterEndpoint:
     Type: String
     Description: Cluster (writer) endpoint hostname. TLS is verified against this name.
-  DbSecretArn:
+  DbClusterResourceId:
     Type: String
-    Description: Secrets Manager secret ARN with username and password keys.
+    AllowedPattern: '^cluster-[A-Z0-9]+$'
+    Description: >-
+      The cluster's resource ID (DbClusterResourceId, for example cluster-ABCDEFGHIJKLMNOP). The
+      Lambda may sign in only as DbUser on this cluster, with IAM database authentication.
+  DbUser:
+    Type: String
+    Default: search_tool
+    Description: >-
+      Read-only database role that sql/09_search_role.sql creates. The cluster needs IAM
+      database authentication enabled.
   DbName:
     Type: String
     Default: postgres
@@ -45,13 +55,6 @@ Parameters:
     Description: >-
       Create a bedrock-runtime interface endpoint for the Lambda function. Set "false" if the
       VPC already has one or reaches Amazon Bedrock through a NAT gateway.
-  CreateSecretsManagerEndpoint:
-    Type: String
-    Default: "true"
-    AllowedValues: ["true", "false"]
-    Description: >-
-      Create a secretsmanager interface endpoint. Set "false" when the VPC already has one, as
-      the companion repository's network.yaml does.
   ArtifactBucket:
     Type: String
     Description: S3 bucket holding the code packages that build.sh uploaded.
@@ -91,8 +94,6 @@ Parameters:
 
 Conditions:
   MakeEndpoints: !Equals [!Ref CreateVpcEndpoints, "true"]
-  MakeSecretsEndpoint: !Equals [!Ref CreateSecretsManagerEndpoint, "true"]
-  MakeAnyEndpoint: !Or [!Condition MakeEndpoints, !Condition MakeSecretsEndpoint]
   Rerank: !Not [!Equals [!Ref RerankModelId, ""]]
 
 Resources:
@@ -112,7 +113,7 @@ Resources:
           FromPort: 443
           ToPort: 443
           CidrIp: 0.0.0.0/0
-          Description: Bedrock Runtime and Secrets Manager (endpoints or NAT)
+          Description: Bedrock Runtime (endpoint or NAT)
       Tags:
         - Key: Name
           Value: !Sub ${ResourcePrefix}-search-tool
@@ -129,7 +130,7 @@ Resources:
 
   EndpointSecurityGroup:
     Type: AWS::EC2::SecurityGroup
-    Condition: MakeAnyEndpoint
+    Condition: MakeEndpoints
     Properties:
       GroupName: !Sub ${ResourcePrefix}-endpoints
       GroupDescription: Interface endpoints used by the search_products Lambda
@@ -151,17 +152,6 @@ Resources:
       VpcId: !Ref VpcId
       VpcEndpointType: Interface
       ServiceName: !Sub com.amazonaws.${AWS::Region}.bedrock-runtime
-      PrivateDnsEnabled: true
-      SubnetIds: [!Select [0, !Ref SubnetIds]]
-      SecurityGroupIds: [!Ref EndpointSecurityGroup]
-
-  SecretsManagerEndpoint:
-    Type: AWS::EC2::VPCEndpoint
-    Condition: MakeSecretsEndpoint
-    Properties:
-      VpcId: !Ref VpcId
-      VpcEndpointType: Interface
-      ServiceName: !Sub com.amazonaws.${AWS::Region}.secretsmanager
       PrivateDnsEnabled: true
       SubnetIds: [!Select [0, !Ref SubnetIds]]
       SecurityGroupIds: [!Ref EndpointSecurityGroup]
@@ -195,8 +185,10 @@ Resources:
                     - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${RerankModelId}
                     - !Ref AWS::NoValue
               - Effect: Allow
-                Action: secretsmanager:GetSecretValue
-                Resource: !Ref DbSecretArn
+                Action: rds-db:connect
+                Resource: !Sub
+                  - arn:${AWS::Partition}:rds-db:${AWS::Region}:${AWS::AccountId}:dbuser:${Id}/${User}
+                  - {Id: !Ref DbClusterResourceId, User: !Ref DbUser}
 
   SearchFunctionLogs:
     Type: AWS::Logs::LogGroup
@@ -225,7 +217,7 @@ Resources:
         Variables:
           DB_HOST: !Ref ClusterEndpoint
           DB_NAME: !Ref DbName
-          DB_SECRET_ID: !Ref DbSecretArn
+          DB_USER: !Ref DbUser
           EMBED_MODEL_ID: !Ref EmbedModelId
           RERANK_MODEL_ID: !Ref RerankModelId
       LoggingConfig:
