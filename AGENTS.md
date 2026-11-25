@@ -1,0 +1,73 @@
+# AGENTS.md
+
+Guidance for coding agents (and people) working in this repository. It is the single source of
+instructions; `CLAUDE.md` only imports it.
+
+## What this is
+
+The companion code for the AWS Database Blog post *Hybrid search with BM25 and pgvector in
+Amazon Aurora PostgreSQL*. Readers run it on Aurora PostgreSQL 19 (preview) to build BM25 search
+(pg_textsearch), semantic search (pgvector HNSW) and a hybrid of both with Reciprocal Rank
+Fusion, measure them, and expose the hybrid search to an agent through AgentCore Gateway.
+
+## Layout and run order
+
+- `sql/01_*.sql` to `sql/08_*.sql`: the walkthrough, one file per step of the post, run in
+  order with psql from the repository root. `sql/99_cleanup.sql` removes everything.
+- `bench/`: pgbench concurrency runs (`bench/run.sh`), after `sql/06`.
+- `evaluation/analyze.py`: paired comparisons over the `runs` table that `sql/06` writes.
+- `evaluation/rerank.py`: reranks with Cohere Rerank 3.5 on Amazon Bedrock and scores the effect.
+- `infra/`: CloudFormation for the network (`network.yaml`) and the agent stack (`agent.yaml`).
+- `agent/`: the Lambda tool behind AgentCore Gateway and the Strands agent.
+- `data/`: load files are downloaded, never committed; only `README.md` and `MANIFEST.json`.
+
+## Invariants
+
+- **The post quotes these files.** SQL shown in the post must match `sql/` exactly. Change a
+  query here and in the post together, then re-run the affected steps and refresh the outputs.
+- **psql only for the walkthrough.** Steps 1-6 use psql, pgbench and the AWS CLI. Python is
+  limited to `evaluation/` and `agent/`.
+- **Deterministic cutoffs.** Every top-k list reads 100 candidates and keeps 50 after breaking
+  ties by `product_id`. BM25 scores tie often in this catalog (duplicate listings), and a plain
+  `LIMIT 50` makes results depend on physical row order.
+- **Method keys** are `fts_match_any`, `fts_match_all`, `bm25`, `vector` and `hybrid_rrf`.
+  In prose, the built-in modes are "match any word (OR)" and "match all words (AND)".
+- **Scoring** is condensed nDCG@10 over judged products with ESCI gains 1.0/0.1/0.01/0.
+  Unjudged products are unknown, not irrelevant.
+
+## Versions
+
+Pin everything that ships, and record what actually ran next to every result: `SELECT
+version(), aurora_version()`, extension versions from `pg_extension`, instance class.
+
+| Component | Version |
+|---|---|
+| Aurora PostgreSQL | 19.0 (preview), parameter group family `aurora-postgresql19` |
+| pg_textsearch | 1.4.0 |
+| pgvector | 0.8.6 |
+| Embedding model | Cohere Embed v4, `us.cohere.embed-v4:0`, 1,024 dimensions |
+| Rerank model | Cohere Rerank 3.5, `cohere.rerank-v3-5:0` (not in us-east-2; optional there) |
+| Agent model | `us.anthropic.claude-sonnet-5-5` (`ChatModelId` in `infra/agent.yaml`) |
+| Python dependencies | `evaluation/requirements.txt`, hash-pinned; install with `--require-hashes` |
+
+No preview, release-candidate or `latest` versions of tools or packages, and no unpinned
+installs. Regenerate pinned files with the command recorded in their header.
+
+## Safety
+
+- `sql/02_load.sql` and `sql/99_cleanup.sql` drop tables. Confirm the target database before
+  running either.
+- Never commit load files, secrets, account IDs, internal URLs or local paths. Connection details
+  come from the standard `PG*` environment variables; passwords come from Secrets Manager.
+- Keep databases private. Reach them through Session Manager on the access host; never make a
+  cluster publicly accessible to get around a network control.
+
+## Validation
+
+Before proposing a change:
+
+- `shellcheck bench/run.sh` (and any other shell script)
+- `uvx --from cfn-lint==1.60.1 cfn-lint --regions us-east-1 us-east-2 -- infra/*.yaml`
+- `python3 -m py_compile evaluation/*.py agent/*.py agent/lambda/*.py agent/runtime/*.py`
+- `cd agent && uv run --no-project --with pytest==8.4.2 --with 'psycopg[binary]==3.3.4' --with boto3==1.43.51 pytest -q tests`
+- Re-run the SQL steps you touched on a test cluster and compare the outputs with the post

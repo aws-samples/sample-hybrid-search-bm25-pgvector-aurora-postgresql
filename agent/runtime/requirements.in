@@ -1,0 +1,4 @@
+# Agent on AgentCore Runtime (PYTHON_3_13, arm64). Exact pins; the lockfile adds hashes.
+strands-agents==1.61.1
+bedrock-agentcore==1.24.0
+mcp-proxy-for-aws==1.7.0

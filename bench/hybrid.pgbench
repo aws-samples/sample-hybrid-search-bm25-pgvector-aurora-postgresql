@@ -1,0 +1,5 @@
+\set n random(1, 141)
+SELECT h.product_id
+FROM bench_queries AS b
+CROSS JOIN LATERAL hybrid_search(b.query_text, b.embedding, 10) AS h
+WHERE b.n = :n;

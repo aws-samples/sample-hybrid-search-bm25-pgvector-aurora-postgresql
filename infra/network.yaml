@@ -1,0 +1,363 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Private network and client host for the Aurora PostgreSQL hybrid search walkthrough.
+  A VPC with two private subnets and no internet gateway, VPC endpoints for Systems Manager,
+  Secrets Manager and Amazon S3, a security group for the Aurora cluster that admits
+  PostgreSQL from the client host only, and an Amazon Linux 2023 host with psql and pgbench
+  that you reach through Session Manager. Create the Aurora cluster with the AWS CLI using
+  the outputs (the Database Preview Environment is not managed by CloudFormation).
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: Network}
+        Parameters: [VpcCidr, AvailabilityZoneA, AvailabilityZoneB]
+      - Label: {default: Client host}
+        Parameters: [HostInstanceType, HostImageId, PostgresClientMajorVersion, DataBucketName]
+
+Parameters:
+  VpcCidr:
+    Type: String
+    Default: 10.42.0.0/16
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}/(1[6-9]|2[0-4])$'
+    Description: >-
+      CIDR block for the new VPC, /16 to /24. The two private subnets take the first two
+      /24-sized blocks of it (for a /16, x.y.0.0/24 and x.y.1.0/24).
+  AvailabilityZoneA:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: >-
+      Availability Zone for the first private subnet. The client host and the VPC endpoints
+      run here, so place the Aurora writer in this zone too for the lowest latency.
+  AvailabilityZoneB:
+    Type: AWS::EC2::AvailabilityZone::Name
+    Description: >-
+      A different Availability Zone for the second private subnet. Aurora DB subnet groups
+      need subnets in at least two zones.
+  HostInstanceType:
+    Type: String
+    Default: t4g.small
+    AllowedValues:
+      - t4g.small
+      - t4g.medium
+      - t4g.large
+      - c7g.xlarge
+      - c7g.2xlarge
+      - c8g.xlarge
+      - c8g.2xlarge
+    Description: >-
+      Graviton (arm64) instance type for the client host. t4g.small is enough for psql. For
+      concurrency tests with pgbench, use c7g.2xlarge or larger so the client does not cap
+      throughput; you can change the type later while the host is stopped.
+  HostImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+    Description: >-
+      Public SSM parameter that resolves to the Amazon Linux 2023 arm64 AMI. The stack output
+      HostImage records the AMI ID that was used.
+  PostgresClientMajorVersion:
+    Type: String
+    Default: "18"
+    AllowedValues: ["16", "17", "18"]
+    Description: >-
+      Major version of the Amazon Linux 2023 postgresqlNN packages to install for psql and
+      pgbench. The installed versions are written to /var/log/hybrid-search-host-setup.log.
+  DataBucketName:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+    Description: >-
+      Optional. Name of an S3 bucket in this Region that holds the sample data files and the
+      RDS CA bundle. The host gets read access to it, and write access under the out/ prefix
+      for results. Leave empty to grant no bucket access.
+
+Conditions:
+  HasDataBucket: !Not [!Equals [!Ref DataBucketName, ""]]
+
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - {Key: Name, Value: !Sub "${AWS::StackName}"}
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref AvailabilityZoneA
+      CidrBlock: !Select [0, !Cidr [!Ref VpcCidr, 2, 8]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - {Key: Name, Value: !Sub "${AWS::StackName}-private-a"}
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      AvailabilityZone: !Ref AvailabilityZoneB
+      CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 2, 8]]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - {Key: Name, Value: !Sub "${AWS::StackName}-private-b"}
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - {Key: Name, Value: !Sub "${AWS::StackName}-private"}
+
+  PrivateSubnetARouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: VPC interface endpoints - HTTPS from inside the VPC
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref VpcCidr
+          Description: HTTPS from the VPC
+      Tags:
+        - {Key: Name, Value: !Sub "${AWS::StackName}-endpoints"}
+
+  HostSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Client host - no inbound access; reached through Session Manager
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS to the VPC endpoints and the S3 gateway endpoint (no internet route)
+      Tags:
+        - {Key: Name, Value: !Sub "${AWS::StackName}-host"}
+
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Aurora PostgreSQL cluster - PostgreSQL from the client host only
+      VpcId: !Ref Vpc
+      Tags:
+        - {Key: Name, Value: !Sub "${AWS::StackName}-db"}
+
+  HostToDbEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref HostSecurityGroup
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      DestinationSecurityGroupId: !Ref DbSecurityGroup
+      Description: PostgreSQL to the Aurora cluster
+
+  DbFromHostIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref DbSecurityGroup
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !Ref HostSecurityGroup
+      Description: PostgreSQL from the client host
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Gateway
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      RouteTableIds: [!Ref PrivateRouteTable]
+
+  SsmEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ssm"
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref PrivateSubnetA]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  SsmMessagesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ssmmessages"
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref PrivateSubnetA]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  Ec2MessagesEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.ec2messages"
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref PrivateSubnetA]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  SecretsManagerEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref Vpc
+      VpcEndpointType: Interface
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.secretsmanager"
+      PrivateDnsEnabled: true
+      SubnetIds: [!Ref PrivateSubnetA]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  HostRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Client host - Session Manager, the Aurora master secret, optional data bucket
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: aurora-master-secret
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadRdsManagedClusterSecrets
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:rds!cluster-*"
+        - !If
+          - HasDataBucket
+          - PolicyName: data-bucket
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Sid: ListDataBucket
+                  Effect: Allow
+                  Action: s3:ListBucket
+                  Resource: !Sub "arn:${AWS::Partition}:s3:::${DataBucketName}"
+                - Sid: ReadDataFiles
+                  Effect: Allow
+                  Action: s3:GetObject
+                  Resource: !Sub "arn:${AWS::Partition}:s3:::${DataBucketName}/*"
+                - Sid: WriteResults
+                  Effect: Allow
+                  Action: s3:PutObject
+                  Resource: !Sub "arn:${AWS::Partition}:s3:::${DataBucketName}/out/*"
+          - !Ref AWS::NoValue
+
+  HostInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref HostRole]
+
+  HostLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+          HttpPutResponseHopLimit: 1
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: 10
+              VolumeType: gp3
+              Encrypted: true
+              DeleteOnTermination: true
+        TagSpecifications:
+          - ResourceType: volume
+            Tags:
+              - {Key: Name, Value: !Sub "${AWS::StackName}-host"}
+
+  Host:
+    Type: AWS::EC2::Instance
+    DependsOn:
+      - PrivateSubnetARouteTable
+      - S3GatewayEndpoint
+      - SsmEndpoint
+      - SsmMessagesEndpoint
+      - Ec2MessagesEndpoint
+      - SecretsManagerEndpoint
+    Properties:
+      ImageId: !Ref HostImageId
+      InstanceType: !Ref HostInstanceType
+      IamInstanceProfile: !Ref HostInstanceProfile
+      LaunchTemplate:
+        LaunchTemplateId: !Ref HostLaunchTemplate
+        Version: !GetAtt HostLaunchTemplate.LatestVersionNumber
+      NetworkInterfaces:
+        - DeviceIndex: "0"
+          SubnetId: !Ref PrivateSubnetA
+          GroupSet: [!Ref HostSecurityGroup]
+          AssociatePublicIpAddress: false
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # Install psql, pgbench and jq from the Amazon Linux 2023 repositories, which the
+          # host reaches through the S3 gateway endpoint (the VPC has no internet route).
+          set -euo pipefail
+          exec > /var/log/hybrid-search-host-setup.log 2>&1
+          PG=postgresql${PostgresClientMajorVersion}
+          dnf -y install "$PG" "$PG-contrib" jq
+          rpm -q "$PG" "$PG-contrib" jq
+          psql --version
+          pgbench --version
+          # psql's sslmode=verify-full needs the RDS CA bundle. The host has no internet, so
+          # upload global-bundle.pem to your data bucket and copy it to /etc/pki/rds/.
+          mkdir -p /etc/pki/rds
+      Tags:
+        - {Key: Name, Value: !Sub "${AWS::StackName}-host"}
+
+Outputs:
+  VpcId:
+    Description: The VPC
+    Value: !Ref Vpc
+  SubnetIds:
+    Description: The two private subnets, comma-separated
+    Value: !Join [",", [!Ref PrivateSubnetA, !Ref PrivateSubnetB]]
+  DbSecurityGroupId:
+    Description: Security group for the Aurora cluster (PostgreSQL from the host only)
+    Value: !Ref DbSecurityGroup
+  HostSecurityGroupId:
+    Description: Security group of the client host
+    Value: !Ref HostSecurityGroup
+  HostInstanceId:
+    Description: >-
+      Client host. Connect with: aws ssm start-session --target <this ID>
+    Value: !Ref Host
+  HostImage:
+    Description: The AMI ID the host was launched from
+    Value: !Ref HostImageId
+  CreateDbSubnetGroupCommand:
+    Description: >-
+      Paste this before Step 1 to create the DB subnet group in the Database Preview
+      Environment. After general availability, drop the --endpoint-url option.
+    Value: !Sub >-
+      aws rds create-db-subnet-group --region ${AWS::Region}
+      --endpoint-url https://rds-preview.${AWS::Region}.amazonaws.com
+      --db-subnet-group-name ${AWS::StackName}
+      --db-subnet-group-description "Private subnets for the hybrid search walkthrough"
+      --subnet-ids ${PrivateSubnetA} ${PrivateSubnetB}

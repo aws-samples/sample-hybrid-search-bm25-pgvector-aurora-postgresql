@@ -1,0 +1,36 @@
+{
+  "embedding_model_id": "us.cohere.embed-v4:0",
+  "dimensions": 1024,
+  "files": [
+    {
+      "name": "stage_product.copy",
+      "rows": 553911,
+      "bytes": 1271355158,
+      "sha256": "74ff4af59eee76dad0ad7021d3656357843b93a778aa2deb3b678f43390bdcfa"
+    },
+    {
+      "name": "stage_judgment.copy",
+      "rows": 539,
+      "bytes": 32618,
+      "sha256": "142968cd4ba81f5967ef9ed978e9ab20ef4eda4032f402bd186450af1cbfbc0c"
+    },
+    {
+      "name": "stage_embedding.bin",
+      "rows": 554052,
+      "bytes": 2282694256,
+      "sha256": "78515e5b48e9a3d6c30d3d9088dc587f7f69b17d3ea040b3eb400ba5e2ff56a5"
+    },
+    {
+      "name": "identifier_queries.copy",
+      "rows": 200,
+      "bytes": 2549286,
+      "sha256": "01d1c86b8e33ed603ff9b3ea3fc4cc404a7afa3d39c1b2c49f76d73913c3ce40"
+    }
+  ],
+  "ca_bundle": {
+    "name": "global-bundle.pem",
+    "source": "https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem",
+    "fetched": "2026-11-25",
+    "sha256": "90a6f1a7978a1b1b096dca6c57511ca48d3b8cf052f8e704baf358f34ea2f21b"
+  }
+}

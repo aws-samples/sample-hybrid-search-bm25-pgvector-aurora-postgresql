@@ -1,0 +1,9 @@
+\set n random(1, 141)
+SELECT r.product_id
+FROM bench_queries AS b
+CROSS JOIN LATERAL (
+    SELECT p.product_id FROM products AS p
+    ORDER BY p.embedding <=> b.embedding
+    LIMIT 10
+) AS r
+WHERE b.n = :n;

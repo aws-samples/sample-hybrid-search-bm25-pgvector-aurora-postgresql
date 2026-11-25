@@ -1,0 +1,21 @@
+# Load files are downloaded, not stored in git (see data/README.md)
+data/*.copy
+data/*.bin
+
+# Local results
+bench/results/
+
+# Python
+__pycache__/
+.venv/
+
+# OS
+.DS_Store
+
+# Agent build output
+agent/build.env
+agent/build/
+.venv-mcp/
+
+# Downloaded CA bundle (see README step 1)
+data/*.pem

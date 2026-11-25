@@ -1,0 +1,32 @@
+# Invariants for infra/agent.yaml: run from agent/ with
+#   cfn-guard validate --data ../infra/agent.yaml --rules guard/rules.guard
+
+let runtimes = Resources.*[ Type == 'AWS::BedrockAgentCore::Runtime' ]
+rule runtime_platform_pinned when %runtimes !empty {
+    %runtimes.Properties.PlatformVersion exists
+    <<Every AgentCore Runtime sets PlatformVersion explicitly>>
+}
+
+let gateways = Resources.*[ Type == 'AWS::BedrockAgentCore::Gateway' ]
+rule gateway_requires_iam when %gateways !empty {
+    %gateways.Properties.AuthorizerType == 'AWS_IAM'
+    <<The Gateway accepts only SigV4-signed (IAM) callers>>
+}
+
+let functions = Resources.*[ Type == 'AWS::Lambda::Function' ]
+rule lambda_pinned_and_private when %functions !empty {
+    %functions.Properties.Runtime == 'python3.13'
+    %functions.Properties.Architectures[*] == 'arm64'
+    %functions.Properties.VpcConfig exists
+}
+
+let roles = Resources.*[ Type == 'AWS::IAM::Role' ]
+rule no_wildcard_actions when %roles !empty {
+    %roles.Properties.Policies[*].PolicyDocument.Statement[*].Action[*] != '*'
+    %roles.Properties.Policies[*].PolicyDocument.Statement[*].Action != '*'
+}
+
+let endpoints = Resources.*[ Type == 'AWS::EC2::VPCEndpoint' ]
+rule endpoints_private_dns when %endpoints !empty {
+    %endpoints.Properties.PrivateDnsEnabled == true
+}

@@ -1,0 +1,396 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Hybrid search walkthrough, Step 7: a Strands agent on Amazon Bedrock AgentCore Runtime whose
+  search_products tool is served by AgentCore Gateway (IAM inbound authorization) from a Lambda
+  function that calls hybrid_search() in Aurora PostgreSQL.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: Aurora PostgreSQL}
+        Parameters: [VpcId, SubnetIds, DbSecurityGroupId, ClusterEndpoint, DbSecretArn, DbName]
+      - Label: {default: Network}
+        Parameters: [CreateVpcEndpoints, CreateSecretsManagerEndpoint]
+      - Label: {default: Code packages (from build.sh)}
+        Parameters: [ArtifactBucket, LambdaCodeKey, RuntimeCodeKey]
+      - Label: {default: Models and platform}
+        Parameters: [ChatModelId, EmbedModelId, RerankModelId, RuntimePlatformVersion,
+                     ResourcePrefix]
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC of the Aurora PostgreSQL cluster.
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: >-
+      Two or more private subnets in that VPC for the Lambda function. The first one also holds
+      the interface endpoints.
+  DbSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Security group of the cluster. The stack adds one 5432 rule from the Lambda.
+  ClusterEndpoint:
+    Type: String
+    Description: Cluster (writer) endpoint hostname. TLS is verified against this name.
+  DbSecretArn:
+    Type: String
+    Description: Secrets Manager secret ARN with username and password keys.
+  DbName:
+    Type: String
+    Default: postgres
+  CreateVpcEndpoints:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Create a bedrock-runtime interface endpoint for the Lambda function. Set "false" if the
+      VPC already has one or reaches Amazon Bedrock through a NAT gateway.
+  CreateSecretsManagerEndpoint:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Create a secretsmanager interface endpoint. Set "false" when the VPC already has one, as
+      the companion repository's network.yaml does.
+  ArtifactBucket:
+    Type: String
+    Description: S3 bucket holding the code packages that build.sh uploaded.
+  LambdaCodeKey:
+    Type: String
+    Description: S3 key of the search_products Lambda package.
+  RuntimeCodeKey:
+    Type: String
+    Description: S3 key of the agent package for AgentCore Runtime.
+  ChatModelId:
+    Type: String
+    Default: us.anthropic.claude-sonnet-5-5
+    AllowedPattern: "^us\\.anthropic\\.[a-z0-9.-]+$"
+    Description: US inference profile ID of the agent's Claude model.
+  EmbedModelId:
+    Type: String
+    Default: us.cohere.embed-v4:0
+    AllowedValues: [us.cohere.embed-v4:0]
+    Description: Must match the model that produced the catalog vectors.
+  RerankModelId:
+    Type: String
+    Default: cohere.rerank-v3-5:0
+    AllowedValues: [cohere.rerank-v3-5:0, ""]
+    Description: >-
+      Reranks the top 50 hybrid results. Leave empty to skip reranking, for example in a Region
+      where Cohere Rerank 3.5 is not available in Amazon Bedrock.
+  RuntimePlatformVersion:
+    Type: String
+    Default: V1
+    AllowedValues: [V1]
+    Description: AgentCore Runtime platform. Stays on V1 until V2 is tested.
+  ResourcePrefix:
+    Type: String
+    Default: hybrid-search
+    AllowedPattern: "^[a-z][a-z0-9-]{1,20}$"
+    Description: Prefix for resource names; change it to deploy a second copy in one account.
+
+Conditions:
+  MakeEndpoints: !Equals [!Ref CreateVpcEndpoints, "true"]
+  MakeSecretsEndpoint: !Equals [!Ref CreateSecretsManagerEndpoint, "true"]
+  MakeAnyEndpoint: !Or [!Condition MakeEndpoints, !Condition MakeSecretsEndpoint]
+  Rerank: !Not [!Equals [!Ref RerankModelId, ""]]
+
+Resources:
+  LambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: !Sub ${ResourcePrefix}-search-tool
+      GroupDescription: search_products Lambda - HTTPS to AWS APIs and PostgreSQL to Aurora
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          DestinationSecurityGroupId: !Ref DbSecurityGroupId
+          Description: Aurora PostgreSQL
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: Bedrock Runtime and Secrets Manager (endpoints or NAT)
+      Tags:
+        - Key: Name
+          Value: !Sub ${ResourcePrefix}-search-tool
+
+  DbIngressFromLambda:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref DbSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !Ref LambdaSecurityGroup
+      Description: !Sub ${ResourcePrefix} search_products Lambda
+
+  EndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: MakeAnyEndpoint
+    Properties:
+      GroupName: !Sub ${ResourcePrefix}-endpoints
+      GroupDescription: Interface endpoints used by the search_products Lambda
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          SourceSecurityGroupId: !Ref LambdaSecurityGroup
+          Description: search_products Lambda
+      Tags:
+        - Key: Name
+          Value: !Sub ${ResourcePrefix}-endpoints
+
+  BedrockRuntimeEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: MakeEndpoints
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.bedrock-runtime
+      PrivateDnsEnabled: true
+      SubnetIds: [!Select [0, !Ref SubnetIds]]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  SecretsManagerEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: MakeSecretsEndpoint
+    Properties:
+      VpcId: !Ref VpcId
+      VpcEndpointType: Interface
+      ServiceName: !Sub com.amazonaws.${AWS::Region}.secretsmanager
+      PrivateDnsEnabled: true
+      SubnetIds: [!Select [0, !Ref SubnetIds]]
+      SecurityGroupIds: [!Ref EndpointSecurityGroup]
+
+  SearchFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ResourcePrefix}-search-tool
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: lambda.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Policies:
+        - PolicyName: search-tool
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${EmbedModelId}
+                  - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/cohere.embed-v4:0
+                  - !If
+                    - Rerank
+                    - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/${RerankModelId}
+                    - !Ref AWS::NoValue
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref DbSecretArn
+
+  SearchFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ResourcePrefix}-search-products
+      RetentionInDays: 14
+
+  SearchFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${ResourcePrefix}-search-products
+      Description: AgentCore Gateway tool - embed, hybrid_search() in Aurora, rerank the top 50
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: handler.handler
+      MemorySize: 512
+      Timeout: 30
+      Role: !GetAtt SearchFunctionRole.Arn
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Ref LambdaCodeKey
+      VpcConfig:
+        SubnetIds: !Ref SubnetIds
+        SecurityGroupIds: [!Ref LambdaSecurityGroup]
+      Environment:
+        Variables:
+          DB_HOST: !Ref ClusterEndpoint
+          DB_NAME: !Ref DbName
+          DB_SECRET_ID: !Ref DbSecretArn
+          EMBED_MODEL_ID: !Ref EmbedModelId
+          RERANK_MODEL_ID: !Ref RerankModelId
+      LoggingConfig:
+        LogGroup: !Ref SearchFunctionLogs
+
+  GatewayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ResourcePrefix}-gateway
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: bedrock-agentcore.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:gateway/*
+      Policies:
+        - PolicyName: invoke-search-tool
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt SearchFunction.Arn
+
+  Gateway:
+    Type: AWS::BedrockAgentCore::Gateway
+    Properties:
+      Name: !Sub ${ResourcePrefix}-gateway
+      Description: Product search tool for the hybrid search walkthrough
+      ProtocolType: MCP
+      AuthorizerType: AWS_IAM
+      RoleArn: !GetAtt GatewayRole.Arn
+
+  CatalogTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Properties:
+      GatewayIdentifier: !GetAtt Gateway.GatewayIdentifier
+      Name: catalog
+      Description: hybrid_search() over the product catalog in Aurora PostgreSQL
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt SearchFunction.Arn
+            ToolSchema:
+              InlinePayload:
+                - Name: search_products
+                  Description: >-
+                    Search the product catalog. Each call fuses a BM25 keyword ranking and a
+                    semantic (embedding) ranking with Reciprocal Rank Fusion and returns product
+                    IDs, titles, and the rank each product received in the keyword list and the
+                    semantic list (null when the product is absent from that list). Keep the
+                    default equal weights unless the request clearly favors one side: raise
+                    keyword_weight for exact identifiers such as model numbers, SKUs or part
+                    numbers, and raise semantic_weight for descriptive needs stated in everyday
+                    language.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      query:
+                        Type: string
+                        Description: >-
+                          What to search for, in the user's words: a model number, a product
+                          name, or a description of the need. At most 500 characters.
+                      limit:
+                        Type: integer
+                        Description: Number of results to return, from 1 to 50. Default 10.
+                      keyword_weight:
+                        Type: number
+                        Description: >-
+                          Weight of the BM25 keyword ranking, from 0 to 5. Default 1. Raise it
+                          when the query names an exact identifier that must match.
+                      semantic_weight:
+                        Type: number
+                        Description: >-
+                          Weight of the semantic ranking, from 0 to 5. Default 1. Raise it when
+                          the query describes a need rather than naming a product.
+                    Required: [query]
+
+  RuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ResourcePrefix}-search-agent
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: bedrock-agentcore.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {aws:SourceAccount: !Ref AWS::AccountId}
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*
+      Policies:
+        - PolicyName: search-agent
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ChatModelId}
+                  - !Sub
+                    - arn:${AWS::Partition}:bedrock:*::foundation-model/${BaseModel}
+                    - BaseModel: !Select [1, !Split ["us.", !Ref ChatModelId]]
+              - Effect: Allow
+                Action: bedrock-agentcore:InvokeGateway
+                Resource: !GetAtt Gateway.GatewayArn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:${AWS::Partition}:s3:::${ArtifactBucket}/${RuntimeCodeKey}
+              - Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents,
+                         logs:DescribeLogStreams, logs:DescribeLogGroups]
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*
+              - Effect: Allow
+                Action: [xray:PutTraceSegments, xray:PutTelemetryRecords]
+                Resource: "*"
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals: {cloudwatch:namespace: bedrock-agentcore}
+
+  SearchAgent:
+    Type: AWS::BedrockAgentCore::Runtime
+    Properties:
+      AgentRuntimeName: !Join ["_", !Split ["-", !Sub "${ResourcePrefix}-search-agent"]]
+      Description: Strands product search agent for the hybrid search walkthrough
+      PlatformVersion: !Ref RuntimePlatformVersion
+      RoleArn: !GetAtt RuntimeRole.Arn
+      NetworkConfiguration:
+        NetworkMode: PUBLIC
+      ProtocolConfiguration: HTTP
+      AgentRuntimeArtifact:
+        CodeConfiguration:
+          Runtime: PYTHON_3_13
+          EntryPoint: [agent.py]
+          Code:
+            S3:
+              Bucket: !Ref ArtifactBucket
+              Prefix: !Ref RuntimeCodeKey
+      EnvironmentVariables:
+        GATEWAY_URL: !GetAtt Gateway.GatewayUrl
+        MODEL_ID: !Ref ChatModelId
+
+Outputs:
+  GatewayUrl:
+    Description: MCP endpoint of the Gateway (SigV4, service bedrock-agentcore).
+    Value: !GetAtt Gateway.GatewayUrl
+  GatewayId:
+    Value: !GetAtt Gateway.GatewayIdentifier
+  CatalogTargetId:
+    Value: !GetAtt CatalogTarget.TargetId
+  SearchFunctionName:
+    Value: !Ref SearchFunction
+  RuntimeArn:
+    Description: Pass to aws bedrock-agentcore invoke-agent-runtime.
+    Value: !GetAtt SearchAgent.AgentRuntimeArn
+  RuntimeId:
+    Value: !GetAtt SearchAgent.AgentRuntimeId
+  LambdaSecurityGroupId:
+    Value: !Ref LambdaSecurityGroup
