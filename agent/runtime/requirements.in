@@ -1,4 +1,9 @@
 # Agent on AgentCore Runtime (PYTHON_3_13, arm64). Exact pins; the lockfile adds hashes.
+# The lock resolves boto3 1.44.11, not the 1.43.51 of lambda/ and evaluation/, because
+# bedrock-agentcore 1.24.0 requires boto3>=1.43.72. strands-agents brings in OpenTelemetry
+# contrib packages, which exist only as 0.NNbN pre-releases; the lock holds them at 0.66b2, the
+# version opentelemetry-sdk 1.45.2 pins (named exception, checked by agent/tests/test_pins.py;
+# exit when contrib publishes a stable release or strands-agents drops the dependency).
 strands-agents==1.61.1
 bedrock-agentcore==1.24.0
 mcp-proxy-for-aws==1.7.0
