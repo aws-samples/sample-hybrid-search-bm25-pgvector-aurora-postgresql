@@ -12,8 +12,10 @@ Metadata:
     ParameterGroups:
       - Label: {default: Network}
         Parameters: [VpcCidr, AvailabilityZoneA, AvailabilityZoneB]
+      - Label: {default: Aurora cluster}
+        Parameters: [ClusterIdentifier]
       - Label: {default: Client host}
-        Parameters: [HostInstanceType, HostImageId, PostgresClientMajorVersion, DataBucketName]
+        Parameters: [HostInstanceType, HostImageId, DataBucketName]
 
 Parameters:
   VpcCidr:
@@ -49,18 +51,20 @@ Parameters:
       concurrency tests with pgbench, use c7g.2xlarge or larger so the client does not cap
       throughput; you can change the type later while the host is stopped.
   HostImageId:
-    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
-    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
-    Description: >-
-      Public SSM parameter that resolves to the Amazon Linux 2023 arm64 AMI. The stack output
-      HostImage records the AMI ID that was used.
-  PostgresClientMajorVersion:
     Type: String
-    Default: "18"
-    AllowedValues: ["16", "17", "18"]
+    Default: ""
+    AllowedPattern: '^$|^ami-[0-9a-f]{8,17}$'
     Description: >-
-      Major version of the Amazon Linux 2023 postgresqlNN packages to install for psql and
-      pgbench. The installed versions are written to /var/log/hybrid-search-host-setup.log.
+      Leave empty to use the pinned Amazon Linux 2023 2023.12.20261120.0 arm64 AMI for this
+      Region (us-east-1 or us-east-2). In another Region, give that release's arm64 AMI ID.
+      The client packages are pinned to the same release.
+  ClusterIdentifier:
+    Type: String
+    Default: apg19-hybrid-search
+    AllowedPattern: '^[a-z][a-z0-9-]{0,62}$'
+    Description: >-
+      Identifier of the Aurora cluster you create in Step 1. The client host can read only
+      that cluster's RDS-managed master user secret.
   DataBucketName:
     Type: String
     Default: ""
@@ -70,8 +74,14 @@ Parameters:
       RDS CA bundle. The host gets read access to it, and write access under the out/ prefix
       for results. Leave empty to grant no bucket access.
 
+Mappings:
+  HostImage:
+    us-east-1: {Al2023Arm64: ami-04af8b6fff5606f81}
+    us-east-2: {Al2023Arm64: ami-0e0dc3e6fb1778218}
+
 Conditions:
   HasDataBucket: !Not [!Equals [!Ref DataBucketName, ""]]
+  UsePinnedImage: !Equals [!Ref HostImageId, ""]
 
 Resources:
   Vpc:
@@ -229,7 +239,7 @@ Resources:
   HostRole:
     Type: AWS::IAM::Role
     Properties:
-      Description: Client host - Session Manager, the Aurora master secret, optional data bucket
+      Description: Client host - Session Manager, one cluster's master secret, optional data bucket
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -243,10 +253,17 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - Sid: ReadRdsManagedClusterSecrets
+              - Sid: ReadTheWalkthroughClusterSecret
                 Effect: Allow
                 Action: secretsmanager:GetSecretValue
-                Resource: !Sub "arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:rds!cluster-*"
+                Resource: !Sub
+                  - arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:${Name}
+                  - {Name: "secret:rds!cluster-*"}
+                Condition:
+                  StringEquals:
+                    aws:ResourceTag/aws:rds:primaryDBClusterArn: !Sub
+                      - arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${Id}
+                      - {Id: !Ref ClusterIdentifier}
         - !If
           - HasDataBucket
           - PolicyName: data-bucket
@@ -302,7 +319,10 @@ Resources:
       - Ec2MessagesEndpoint
       - SecretsManagerEndpoint
     Properties:
-      ImageId: !Ref HostImageId
+      ImageId: !If
+        - UsePinnedImage
+        - !FindInMap [HostImage, !Ref AWS::Region, Al2023Arm64]
+        - !Ref HostImageId
       InstanceType: !Ref HostInstanceType
       IamInstanceProfile: !Ref HostInstanceProfile
       LaunchTemplate:
@@ -314,15 +334,16 @@ Resources:
           GroupSet: [!Ref HostSecurityGroup]
           AssociatePublicIpAddress: false
       UserData:
-        Fn::Base64: !Sub |
+        Fn::Base64: |
           #!/bin/bash
           # Install psql, pgbench and jq from the Amazon Linux 2023 repositories, which the
-          # host reaches through the S3 gateway endpoint (the VPC has no internet route).
+          # host reaches through the S3 gateway endpoint (the VPC has no internet route). The
+          # versions are those of the AMI's locked release, 2023.12.20261120.
           set -euo pipefail
           exec > /var/log/hybrid-search-host-setup.log 2>&1
-          PG=postgresql${PostgresClientMajorVersion}
-          dnf -y install "$PG" "$PG-contrib" jq
-          rpm -q "$PG" "$PG-contrib" jq
+          dnf -y install postgresql18-18.7-1.amzn2023.0.1 \
+            postgresql18-contrib-18.7-1.amzn2023.0.1 jq-1.8.1-60.amzn2023
+          rpm -q postgresql18 postgresql18-contrib jq
           psql --version
           pgbench --version
           # psql's sslmode=verify-full needs the RDS CA bundle. The host has no internet, so
@@ -350,7 +371,10 @@ Outputs:
     Value: !Ref Host
   HostImage:
     Description: The AMI ID the host was launched from
-    Value: !Ref HostImageId
+    Value: !If
+      - UsePinnedImage
+      - !FindInMap [HostImage, !Ref AWS::Region, Al2023Arm64]
+      - !Ref HostImageId
   CreateDbSubnetGroupCommand:
     Description: >-
       Paste this before Step 1 to create the DB subnet group in the Database Preview
