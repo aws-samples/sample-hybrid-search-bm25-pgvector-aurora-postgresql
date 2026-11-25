@@ -43,6 +43,7 @@ search system to load, sync or secure.
 │   ├── 06_evaluate.sql       Step 6   Top-50 runs for five methods; scoreboard
 │   ├── 07_latency.sql        Step 6   Server-side p50/p95 latency per method
 │   ├── 08_identifiers.sql    Step 6   Part-number test: 200 model numbers, searched exactly
+│   ├── 09_search_role.sql    Step 7   Read-only role for the search tool (IAM sign-in)
 │   └── 99_cleanup.sql                 Drop everything the walkthrough created
 ├── bench/                    Step 6   Concurrency with pgbench: run.sh, setup.sql, scripts
 ├── evaluation/               Step 6   Paired comparisons (analyze.py) and reranking (rerank.py)
@@ -82,12 +83,13 @@ aws cloudformation deploy --region us-east-2 \
   --stack-name hybrid-search-network \
   --template-file infra/network.yaml \
   --capabilities CAPABILITY_IAM \
-  --parameter-overrides DataBucketName="$BUCKET" \
+  --parameter-overrides DataBucketName="$BUCKET" ClusterIdentifier=apg19-hybrid-search \
     AvailabilityZoneA=us-east-2a AvailabilityZoneB=us-east-2b
 ```
 
 The stack creates a VPC with two private subnets and no internet gateway, VPC endpoints for
-Session Manager, Secrets Manager and S3, and an access host with psql and pgbench. Its outputs
+Session Manager, Secrets Manager and S3, and an access host with psql and pgbench. The host can
+read only the master user secret of the cluster that `ClusterIdentifier` names. Its outputs
 include `SubnetIds`, `DbSecurityGroupId`, `HostInstanceId` and `CreateDbSubnetGroupCommand`.
 
 ### 3. Create the cluster with pg_textsearch preloaded
@@ -98,41 +100,48 @@ static parameter, so put it in a custom DB parameter group and attach that group
 the writer. The instance then starts with the library loaded, and no reboot is needed.
 
 ```bash
-RDS="aws rds --region us-east-2 --endpoint-url https://rds-preview.us-east-2.amazonaws.com"
+rds() {  # the RDS API of the Database Preview Environment, US East (Ohio)
+  aws rds --region us-east-2 \
+    --endpoint-url https://rds-preview.us-east-2.amazonaws.com "$@"
+}
 
 # A custom DB parameter group: keep the family's default libraries and append pg_textsearch
-$RDS create-db-parameter-group \
+rds create-db-parameter-group \
   --db-parameter-group-name apg19-hybrid-search \
   --db-parameter-group-family aurora-postgresql19 \
   --description "Aurora PostgreSQL 19 with pg_textsearch preloaded"
-$RDS describe-engine-default-parameters --db-parameter-group-family aurora-postgresql19 \
+LIBS=$(rds describe-engine-default-parameters --db-parameter-group-family aurora-postgresql19 \
   --query "EngineDefaults.Parameters[?ParameterName=='shared_preload_libraries'].ParameterValue" \
-  --output text
-$RDS modify-db-parameter-group --db-parameter-group-name apg19-hybrid-search \
-  --parameters '[{"ParameterName": "shared_preload_libraries",
-                  "ParameterValue": "pg_stat_statements,pg_textsearch",
-                  "ApplyMethod": "pending-reboot"}]'
+  --output text)
+echo "$LIBS"    # pg_stat_statements on the 19.0 preview
+PRELOAD="ParameterName=shared_preload_libraries,ParameterValue='$LIBS,pg_textsearch'"
+rds modify-db-parameter-group --db-parameter-group-name apg19-hybrid-search \
+  --parameters "$PRELOAD,ApplyMethod=pending-reboot"
 
 # The cluster, in the network stack's private subnets. First run the stack's
 # CreateDbSubnetGroupCommand output; it creates a subnet group named hybrid-search-network.
-$RDS create-db-cluster --db-cluster-identifier apg19-hybrid-search \
+rds create-db-cluster --db-cluster-identifier apg19-hybrid-search \
   --engine aurora-postgresql --engine-version 19.0 \
   --master-username postgres --manage-master-user-password \
+  --enable-iam-database-authentication \
   --db-subnet-group-name hybrid-search-network \
   --vpc-security-group-ids <DbSecurityGroupId> \
   --storage-encrypted
 
 # A writer that starts with the parameter group
-$RDS create-db-instance --db-instance-identifier apg19-hybrid-search-1 \
+rds create-db-instance --db-instance-identifier apg19-hybrid-search-1 \
   --db-cluster-identifier apg19-hybrid-search \
   --engine aurora-postgresql --db-instance-class db.r8g.2xlarge \
   --db-parameter-group-name apg19-hybrid-search --no-publicly-accessible \
   --no-auto-minor-version-upgrade
-$RDS wait db-instance-available --db-instance-identifier apg19-hybrid-search-1
+rds wait db-instance-available --db-instance-identifier apg19-hybrid-search-1
 ```
 
-To add pg_textsearch to an existing cluster instead, attach the parameter group with
-`modify-db-instance --db-parameter-group-name`, then reboot each instance that serves search.
+If `echo "$LIBS"` prints `None` or nothing, set `ParameterValue=pg_textsearch` instead. To add
+pg_textsearch to an existing cluster, attach the parameter group with `modify-db-instance
+--db-parameter-group-name`, then reboot each instance that serves search. IAM database
+authentication is for Step 6: the agent's search tool signs in with a short-lived token instead
+of a password.
 
 ### 4. Connect from the access host
 
@@ -188,6 +197,8 @@ export PGHOST=<cluster endpoint> PGHOSTADDR=127.0.0.1 PGPORT=15432 PGUSER=postgr
 export PGSSLMODE=verify-full PGSSLROOTCERT="$PWD/data/global-bundle.pem" PGPASSWORD=<from the secret>
 ```
 
+With Python 3.12, 3.13 or 3.14:
+
 ```bash
 python3 -m venv .venv && .venv/bin/pip install --require-hashes -r evaluation/requirements.txt
 .venv/bin/python evaluation/analyze.py
@@ -199,12 +210,23 @@ Run `rerank.py` with `AWS_REGION` set to a Region that has the model.
 
 ### 6. Give an agent the search tool
 
+On the access host, create the read-only role the tool signs in as. It can run
+`hybrid_search()` and read `products`, no other walkthrough table, and it can't write. It has no
+password:
+
+```bash
+psql -X -v ON_ERROR_STOP=1 -f sql/09_search_role.sql
+```
+
+Then, from your machine:
+
 ```bash
 cd agent && ./build.sh && ./deploy.sh
 ./invoke.sh "Find the ViewSonic VG2756-4K and two alternatives with USB-C charging"
 ```
 
-The tool is an AWS Lambda function that makes three calls: it embeds the query with Cohere Embed
+The tool is an AWS Lambda function that signs in as `search_tool` with an IAM authentication
+token and makes three calls: it embeds the query with Cohere Embed
 v4, calls `hybrid_search()` for 50 candidates, and reranks them with Cohere Rerank 3.5. In a Region
 without the rerank model, deploy with `RERANK_MODEL_ID=""` to skip that call.
 
@@ -226,7 +248,8 @@ FROM hybrid_search(
 
 Each list contributes `weight / (rrf_k + rank)`. `keyword_rank` and `semantic_rank` show where
 every result came from. The function reads 100 candidates from each index and keeps the best 50
-after breaking ties by `product_id`, so results never depend on physical row order.
+after breaking ties by `product_id`, so tied scores never depend on physical row order. HNSW
+search is approximate: a rebuilt index can return slightly different neighbors.
 
 ## Results
 
@@ -240,12 +263,12 @@ with the post. *[Preview-environment numbers pending.]*
 psql -X -f sql/99_cleanup.sql
 aws cloudformation delete-stack --region us-east-2 --stack-name hybrid-search-agent
 aws cloudformation wait stack-delete-complete --region us-east-2 --stack-name hybrid-search-agent
-$RDS delete-db-instance --db-instance-identifier apg19-hybrid-search-1
-$RDS wait db-instance-deleted --db-instance-identifier apg19-hybrid-search-1
-$RDS delete-db-cluster --db-cluster-identifier apg19-hybrid-search --skip-final-snapshot
-$RDS wait db-cluster-deleted --db-cluster-identifier apg19-hybrid-search
-$RDS delete-db-subnet-group --db-subnet-group-name hybrid-search-network
-$RDS delete-db-parameter-group --db-parameter-group-name apg19-hybrid-search
+rds delete-db-instance --db-instance-identifier apg19-hybrid-search-1
+rds wait db-instance-deleted --db-instance-identifier apg19-hybrid-search-1
+rds delete-db-cluster --db-cluster-identifier apg19-hybrid-search --skip-final-snapshot
+rds wait db-cluster-deleted --db-cluster-identifier apg19-hybrid-search
+rds delete-db-subnet-group --db-subnet-group-name hybrid-search-network
+rds delete-db-parameter-group --db-parameter-group-name apg19-hybrid-search
 aws cloudformation delete-stack --region us-east-2 --stack-name hybrid-search-network
 aws s3 rb "s3://$BUCKET" --force
 ```
