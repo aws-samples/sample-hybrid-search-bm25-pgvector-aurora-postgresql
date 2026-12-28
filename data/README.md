@@ -1,7 +1,7 @@
 # Sample data
 
-`sql/02_load.sql` loads three files from this folder with psql's `\copy`. They are not stored in
-git because of their size.
+The walkthrough loads four files from this folder with psql's `\copy`: three in `sql/02_load.sql`
+and one in `sql/08_identifiers.sql`. They are not stored in git because of their size.
 
 | File | Format | Rows | Loads into |
 |---|---|---|---|
@@ -10,8 +10,8 @@ git because of their size.
 | `stage_embedding.bin` | PostgreSQL binary COPY | 554,052 | `stage_embedding`: 553,911 product and 141 query vectors |
 | `identifier_queries.copy` | PostgreSQL text COPY | 200 | `identifier_queries` (`sql/08`): model numbers with their query vectors |
 
-Download the four files into this folder from **[download link pending]**, then check them
-against `MANIFEST.json` before loading:
+The download location will be added here when the blog post is published. Put the four files in
+this folder, then check them against `MANIFEST.json` before loading:
 
 ```bash
 cd data
@@ -35,4 +35,4 @@ jq -r '.files[] | "\(.sha256)  \(.name)"' MANIFEST.json | shasum -a 256 -c - # m
   Search.* arXiv:2206.06588.
 - **Embeddings.** 1,024-dimensional vectors from Cohere Embed v4 on Amazon Bedrock
   (`us.cohere.embed-v4:0`): `input_type` `search_document` for products and `search_query` for
-  the judged queries. Use the same model, dimensions and input types for any new text you search.
+  the judged queries and the example search in `sql/example_query.sql`. Use the same model, dimensions and input types for any new text you search.

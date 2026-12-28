@@ -14,7 +14,8 @@ Fusion, measure them, and expose the hybrid search to an agent through AgentCore
 
 - `sql/01_*.sql` to `sql/08_*.sql`: the walkthrough, one file per step of the post, run in
   order with psql from the repository root. `sql/09_search_role.sql` creates the read-only role
-  the agent's search tool signs in as (Step 7). `sql/99_cleanup.sql` removes everything.
+  the agent's search tool signs in as (Step 7). `sql/example_query.sql` holds the example search for
+  Steps 4 and 5, and `sql/04_vector.sql` loads it. `sql/99_cleanup.sql` removes everything.
 - `bench/`: pgbench concurrency runs (`bench/run.sh`), after `sql/06`.
 - `evaluation/analyze.py`: paired comparisons over the `runs` table that `sql/06` writes.
 - `evaluation/rerank.py`: reranks with Cohere Rerank 3.5 on Amazon Bedrock and scores the effect.
@@ -43,7 +44,7 @@ version(), aurora_version()`, extension versions from `pg_extension`, instance c
 
 | Component | Version |
 |---|---|
-| Aurora PostgreSQL | 19.0 (preview), parameter group family `aurora-postgresql19` |
+| Aurora PostgreSQL | 19.0 (preview; `aurora_version()` 19.0.2), parameter group family `aurora-postgresql19` |
 | pg_textsearch | 1.4.0 |
 | pgvector | 0.8.6 |
 | Embedding model | Cohere Embed v4, `us.cohere.embed-v4:0`, 1,024 dimensions |
