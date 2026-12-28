@@ -56,7 +56,7 @@ separate search system to load or keep in sync.
 ## Prerequisites
 
 - An AWS account with access to the Amazon RDS Database Preview Environment in US East (Ohio).
-- The sample data files. See [data/README.md](data/README.md).
+- 4 GB of free disk space for the sample data files. See [data/README.md](data/README.md).
 - AWS CLI v2, the Session Manager plugin, Bash, curl, gzip, jq, uuidgen and shasum.
 - For Step 6 analysis and Step 7 deployment, Python 3.12–3.14 with pip and venv. Reranking
   needs access to Cohere Rerank 3.5 in US East (N. Virginia).
@@ -73,8 +73,9 @@ from the post, see [Reproduce the post](docs/reproduce.md).
 
 ### Before you start
 
-**A. Stage the files in Amazon S3.** Obtain the [data files](data/README.md) before creating
-resources. The private access host reads the walkthrough files from a dedicated S3 bucket.
+**A. Stage the files in Amazon S3.** The first block downloads the [data files](data/README.md),
+about 1.9 GB, and checks them against the manifest. The private access host reads the walkthrough
+files from a dedicated S3 bucket.
 
 Use a clean checkout and a test environment. If any of the stack or database names below are
 already in use, stop before deploying. Start Bash in the repository root and keep that terminal
@@ -83,7 +84,7 @@ open through cleanup. The first block enables exit on error for setup.
 ```bash
 set -eo pipefail
 export AWS_REGION=us-east-2 AWS_PAGER=""
-bash download.sh --verify
+bash download.sh https://github.com/aws-samples/sample-hybrid-search-bm25-pgvector-aurora-postgresql/releases/download/data-v1
 curl -fsSo data/global-bundle.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
 jq -er '.ca_bundle | "\(.sha256)  data/global-bundle.pem"' data/MANIFEST.json | shasum -a 256 -c -
 BUCKET="hybrid-search-$(uuidgen | tr '[:upper:]' '[:lower:]')"

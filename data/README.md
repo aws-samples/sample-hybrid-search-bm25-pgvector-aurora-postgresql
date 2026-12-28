@@ -10,16 +10,14 @@ and one in `sql/08_identifiers.sql`. They are not stored in git because of their
 | `stage_embedding.bin` | PostgreSQL binary COPY | 554,052 | `stage_embedding`: 553,911 product and 141 query vectors |
 | `identifier_queries.copy` | PostgreSQL text COPY | 200 | `identifier_queries` (`sql/08`): model numbers with their query vectors |
 
-## Obtain and verify the four files
+## Download and verify the four files
 
-The public release is pending. Obtain the approved bundle before creating AWS resources.
-Allow 4 GB of free space for the uncompressed files. Run the commands from the repository root.
-
-If you have the four gzip assets, point `DATA_URL` to their HTTPS directory or an absolute
-`file://` directory. Each asset has the filename in the table followed by `.gz`.
+The files are attached to the [data-v1 release](https://github.com/aws-samples/sample-hybrid-search-bm25-pgvector-aurora-postgresql/releases/tag/data-v1)
+as gzip archives. The download is about 1.9 GB, and the uncompressed files need 4 GB of free space.
+Run the commands from the repository root.
 
 ```bash
-bash download.sh "${DATA_URL:?Set DATA_URL to the directory containing the four gzip assets}"
+bash download.sh https://github.com/aws-samples/sample-hybrid-search-bm25-pgvector-aurora-postgresql/releases/download/data-v1
 ```
 
 If you already have the four uncompressed files, place them in `data/` and run:
