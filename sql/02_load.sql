@@ -5,6 +5,7 @@
 DROP FUNCTION IF EXISTS hybrid_search(text, vector, int, float8, float8, int);
 DROP TABLE IF EXISTS identifier_runs, identifier_relevant, identifier_queries;
 DROP TABLE IF EXISTS bench_queries, latency, runs, judgments, queries, products;
+DROP TABLE IF EXISTS example_query;
 DROP TABLE IF EXISTS stage_product, stage_judgment, stage_embedding;
 
 -- Staging tables, one per load file

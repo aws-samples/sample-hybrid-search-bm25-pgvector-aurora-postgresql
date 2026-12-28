@@ -79,11 +79,10 @@ BEGIN ATOMIC
     LIMIT match_count;
 END;
 
--- ESCI-726 through the hybrid function
+-- The example query through the hybrid function
 SELECT h.product_id, left(h.title, 60) AS title,
        round(h.rrf_score::numeric, 5) AS rrf,
        h.keyword_rank, h.semantic_rank
-FROM queries AS q
+FROM example_query AS q
 CROSS JOIN LATERAL hybrid_search(q.query_text, q.embedding) AS h
-WHERE q.query_id = 'ESCI-726'
 ORDER BY h.rrf_score DESC, h.product_id;
