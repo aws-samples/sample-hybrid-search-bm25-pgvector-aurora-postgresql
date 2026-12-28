@@ -1,6 +1,18 @@
 # Hybrid search with BM25 and pgvector in Aurora PostgreSQL
 
-[![License: MIT-0](https://img.shields.io/badge/License-MIT--0-blue.svg)](LICENSE)
+[![Aurora PostgreSQL 19 preview](https://img.shields.io/badge/Aurora_PostgreSQL-19_preview-4169E1?logo=postgresql&logoColor=white)](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.AuroraPostgreSQL.html)
+[![pg_textsearch 1.4.0](https://img.shields.io/badge/pg__textsearch-1.4.0_BM25-FF6B00)](https://github.com/timescale/pg_textsearch)
+[![pgvector 0.8.6](https://img.shields.io/badge/pgvector-0.8.6_HNSW-4169E1?logo=postgresql&logoColor=white)](https://github.com/pgvector/pgvector)
+[![Python 3.12 to 3.14](https://img.shields.io/badge/Python-3.12_to_3.14-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License: MIT-0](https://img.shields.io/badge/License-MIT--0-blue)](LICENSE)
+
+[![Amazon Bedrock](https://img.shields.io/badge/Amazon_Bedrock-01A88D)](https://aws.amazon.com/bedrock/)
+[![Amazon Bedrock AgentCore](https://img.shields.io/badge/AgentCore-Runtime_and_Gateway-01A88D)](https://aws.amazon.com/bedrock/agentcore/)
+[![Strands Agents](https://img.shields.io/badge/Strands_Agents-SDK-5B5B5B)](https://strandsagents.com/)
+[![Model Context Protocol](https://img.shields.io/badge/MCP-tool-000000?logo=modelcontextprotocol&logoColor=white)](https://modelcontextprotocol.io/)
+[![Cohere Embed v4 and Rerank 3.5](https://img.shields.io/badge/Cohere-Embed_v4_and_Rerank_3.5-39594D)](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-embed-v4.html)
+[![AWS Lambda](https://img.shields.io/badge/AWS_Lambda-ED7100)](https://aws.amazon.com/lambda/)
+[![AWS CloudFormation](https://img.shields.io/badge/AWS_CloudFormation-E7157B)](https://aws.amazon.com/cloudformation/)
 
 Build keyword, semantic and hybrid search over 553,911 product listings in Amazon Aurora
 PostgreSQL 19, measure each method, and give an AI agent the result as a tool. This is the
@@ -55,8 +67,8 @@ The access host provides psql and pgbench, so you don't need a local PostgreSQL 
 
 ## Walkthrough
 
-Complete [Before you start](#before-you-start), then follow Steps 1 to 7. They match the steps in the
-blog post, and each script's number matches the order you run it in. To check a specific number
+Complete [Before you start](#before-you-start), then follow Steps 1 to 7. They follow the
+blog post section by section, and each script's number matches the order you run it in. To check a specific number
 from the post, see [Reproduce the post](docs/reproduce.md).
 
 ### Before you start
@@ -250,7 +262,7 @@ psql -X -v ON_ERROR_STOP=1 -f sql/05_hybrid_search.sql
 
 You should see the ViewSonic VG2756-4K first, followed by the two ranked lists that Figure 2 draws.
 
-### Step 6: Measure quality, identifiers, and latency
+### Step 6: Measure relevance, latency, and throughput
 
 ```bash
 psql -X -v ON_ERROR_STOP=1 -f sql/06_evaluate.sql           # quality, about 3 minutes
@@ -300,7 +312,7 @@ unset PGPASSWORD
 Cohere Rerank 3.5 is not available in Amazon Bedrock in US East (Ohio), the preview's Region.
 When the evaluation finishes, stop the tunnel with Ctrl+C in the original terminal.
 
-### Step 7: Give an agent the search tool through AgentCore Gateway
+### Step 7: Give an agent access through AgentCore Gateway
 
 Reconnect to the access host as in Step 1, including the shell settings. Create the tool's
 read-only role. It can run `hybrid_search()` and read `products`. It has no password and cannot

@@ -1,4 +1,4 @@
-# Step 7: give an agent the search tool
+# Step 7: Give an agent access through AgentCore Gateway
 
 One CloudFormation stack puts the walkthrough's `hybrid_search()` function behind an agent:
 
@@ -76,7 +76,7 @@ field when they parse the response, so `get_runtime.py` reads it from the raw re
 - Python 3.12–3.14 with the pinned boto3 and botocore packages for `get_runtime.py`. From the
   repository root, activate the Step 6 environment with `source .venv/bin/activate`, then
   run `cd agent`. If you skipped the evaluation, first run the two environment setup commands
-  in [Step 6](../README.md#step-6-measure-quality-identifiers-and-latency).
+  in [Step 6](../README.md#step-6-measure-relevance-latency-and-throughput).
 
 ## Deploy
 
