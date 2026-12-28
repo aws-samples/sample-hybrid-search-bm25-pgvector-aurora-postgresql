@@ -52,12 +52,13 @@ The agent also chooses its own queries and weights.
 | 5.2 | Figure 2, USB-C hub 1 → 10 and Dell U2723QE fourth at 0.02675 | `sql/05_hybrid_search.sql` | BM25 list: exact. Others: close |
 | 5.3 | Listings that state 90W or 65W charging | `sql/05_hybrid_search.sql` | Exact |
 
-## Step 6: Quality, part numbers and latency
+## Step 6: Relevance, part numbers, latency and throughput
 
 | # | In the post | Run | Match |
 |---|---|---|---|
 | 6.1 | 302 judged products, 141 queries, one without a positive label | `sql/06_evaluate.sql` | Exact |
 | 6.2 | nDCG and exact-match counts by method | `sql/06_evaluate.sql` | Keyword methods: exact. Semantic and hybrid: close |
+| 6.2a | Matching all words returns nothing for 7 of the 140 scored queries | `evaluation/analyze.py` | Exact. The script lists 8 of all 141, including the query left out of scoring |
 | 6.3 | p50 and p95 latency by method | `sql/07_latency.sql` | Varies |
 | 6.4 | Part-number table | `sql/08_identifiers.sql` | Keyword methods: exact. Semantic and hybrid: close |
 | 6.5 | E523163: semantic search returns a laptop battery first and misses the Elo touchmonitor | `sql/08_identifiers.sql` | Close. Exact search returns the battery first and the Elo 489th |
