@@ -14,7 +14,7 @@ Fusion, measure them, and expose the hybrid search to an agent through AgentCore
 
 - `sql/01_*.sql` to `sql/08_*.sql`: the walkthrough, one file per step of the post, run in
   order with psql from the repository root. `sql/09_search_role.sql` creates the read-only role
-  the agent's search tool signs in as (Step 7). `sql/example_query.sql` holds the example search for
+  the agent's search tool signs in as (Step 7). `sql/04a_example_query.sql` holds the example search for
   Steps 4 and 5, and `sql/04_vector.sql` loads it. `sql/99_cleanup.sql` removes everything.
 - `bench/`: pgbench concurrency runs (`bench/run.sh`), after `sql/06`.
 - `evaluation/analyze.py`: paired comparisons over the `runs` table that `sql/06` writes.
@@ -27,6 +27,8 @@ Fusion, measure them, and expose the hybrid search to an agent through AgentCore
 
 - **The post quotes these files.** SQL shown in the post must match `sql/` exactly. Change a
   query here and in the post together, then re-run the affected steps and refresh the outputs.
+- **Every number in the post has a script.** `docs/reproduce.md` maps each one to the command that
+  prints it. Add a row when you add a claim, and don't publish a number that no script prints.
 - **psql only for the walkthrough.** Steps 1-6 use psql, pgbench and the AWS CLI. Python is
   limited to `evaluation/` and `agent/`.
 - **Deterministic cutoffs.** Every top-k list reads 100 candidates and keeps 50 after breaking

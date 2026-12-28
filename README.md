@@ -13,7 +13,7 @@ PostgreSQL*.
 > [clean up](#clean-up) when you finish.
 
 **Contents:** [Features](#features) · [Architecture](#architecture) ·
-[Prerequisites](#prerequisites) · [Quickstart](#quickstart) · [Results](#results) ·
+[Prerequisites](#prerequisites) · [Walkthrough](#walkthrough) · [Results](#results) ·
 [Using `hybrid_search()`](#using-hybrid_search) · [Repository layout](#repository-layout) ·
 [Clean up](#clean-up) · [Cost](#cost) · [Security](#security)
 
@@ -46,19 +46,20 @@ separate search system to load or keep in sync.
 - An AWS account with access to the Amazon RDS Database Preview Environment in US East (Ohio).
 - The sample data files. See [data/README.md](data/README.md).
 - AWS CLI v2 and the Session Manager plugin.
-- For the agent (step 6): Amazon Bedrock access to Cohere Embed v4 and Claude, `uv 0.11.21`, `zip`,
+- For Step 7: Amazon Bedrock access to Cohere Embed v4 and Claude, `uv 0.11.21`, `zip`,
   and permission to create IAM roles. See [agent/README.md](agent/README.md).
 
 The access host provides psql and pgbench, so you don't need a local PostgreSQL client.
 
-## Quickstart
+## Walkthrough
 
-The numbered steps here set up and run the whole sample. The table in step 5 maps each script to
-its step in the blog post.
+Complete [Before you start](#before-you-start), then follow Steps 1 to 7. They match the steps in the
+blog post, and each script's number matches the order you run it in. To check a specific number
+from the post, see [Reproduce the post](docs/reproduce.md).
 
-### 1. Stage the repository and data in S3
+### Before you start
 
-The access host has no internet access, so it reads everything from an S3 bucket in your account.
+**A. Stage the files in Amazon S3.** The access host has no internet access, so it reads everything from an S3 bucket in your account.
 From your machine, with the load files and the RDS CA bundle in `data/` (see
 [data/README.md](data/README.md)):
 
@@ -73,7 +74,7 @@ aws s3 sync data/ "s3://$BUCKET/repo/data/" --exclude "*" --include "*.copy" \
   --include "stage_embedding.bin" --include "global-bundle.pem" --include "MANIFEST.json"
 ```
 
-### 2. Deploy the network
+**B. Deploy the network.**
 
 ```bash
 aws cloudformation deploy --region us-east-2 \
@@ -93,7 +94,7 @@ Session Manager, Secrets Manager and S3, and an access host with psql and pgbenc
 read only the master user secret of the cluster that `ClusterIdentifier` names. Its outputs
 include `SubnetIds`, `DbSecurityGroupId`, `HostInstanceId` and `CreateDbSubnetGroupCommand`.
 
-### 3. Create the cluster with pg_textsearch preloaded
+### Step 1: Create the cluster with pg_textsearch preloaded
 
 CloudFormation can't create resources in the Database Preview Environment, so create the cluster
 with the AWS CLI. pg_textsearch loads at server start through `shared_preload_libraries`, a
@@ -141,10 +142,10 @@ rds wait db-instance-available --db-instance-identifier apg19-hybrid-search-1
 If `echo "$LIBS"` prints `None` or nothing, set `ParameterValue=pg_textsearch` instead. To add
 pg_textsearch to an existing cluster, attach the parameter group with `modify-db-instance
 --db-parameter-group-name`, then reboot each instance that serves search. IAM database
-authentication is for step 6 below: the agent's search tool signs in with a short-lived token instead
+authentication is for Step 7: the agent's search tool signs in with a short-lived token instead
 of a password.
 
-### 4. Connect from the access host
+Connect to the access host:
 
 ```bash
 aws ssm start-session --region us-east-2 --target <HostInstanceId>
@@ -162,35 +163,63 @@ export PGPASSWORD="$(aws secretsmanager get-secret-value --region us-east-2 \
   --secret-id <MasterUserSecret ARN> --query SecretString --output text | jq -r .password)"
 ```
 
-### 5. Run the walkthrough
-
-> [!WARNING]
-> `02_load.sql` drops and recreates the walkthrough tables. Use a dedicated test database.
-
-On the access host, from the repository root:
+Then create the extensions. Run this and every later `psql` command on the access host, from
+`~/hybrid-search`:
 
 ```bash
-for f in sql/0[1-6]_*.sql; do psql -X -v ON_ERROR_STOP=1 -f "$f" || break; done
-psql -X -v ON_ERROR_STOP=1 -v reps=3 -f sql/07_latency.sql
-psql -X -v ON_ERROR_STOP=1 -f sql/08_identifiers.sql
-bash bench/run.sh
+psql -X -v ON_ERROR_STOP=1 -f sql/01_extensions.sql
 ```
 
-| Script | Blog step | What it prints | Time on db.r8g.2xlarge |
-|---|:---:|---|---|
-| `01_extensions.sql` | 1 | Engine and extension versions | Seconds |
-| `02_load.sql` | 2 | Row counts and an integrity check | 4 minutes |
-| `03_bm25.sql` | 3 | Index builds and sizes, and three keyword searches with plans | 2 minutes |
-| `04_vector.sql` | 4 | HNSW build time and size, and a semantic search | 2 minutes |
-| `05_hybrid_search.sql` | 5 | A fused list with each row's keyword and semantic rank | Seconds |
-| `06_evaluate.sql` | 6 | The scoreboard for five methods | 3 minutes |
-| `07_latency.sql` | 6 | p50 and p95 latency per method | 10 minutes |
-| `08_identifiers.sql` | 6 | How often each method ranks a part number first | Seconds |
-| `bench/run.sh` | 6 | Throughput and latency at 1, 8 and 32 clients | 9 minutes |
+You should see `pg_textsearch` in `shared_preload_libraries`, and both extensions listed with their
+versions.
 
-#### Optional: confidence intervals and reranking
+### Step 2: Load the product catalog
 
-For paired comparisons with confidence intervals, a breakdown by query type, and the effect of
+> [!WARNING]
+> This script drops and recreates the walkthrough tables. Use a dedicated test database.
+
+```bash
+psql -X -v ON_ERROR_STOP=1 -f sql/02_load.sql
+```
+
+You should see 553,911 products, 141 queries and 539 judgments. The load takes about 4 minutes.
+
+### Step 3: Keyword search with BM25
+
+```bash
+psql -X -v ON_ERROR_STOP=1 -f sql/03_bm25.sql
+```
+
+The script builds the GIN and BM25 indexes in about 2 minutes, then compares three kinds of keyword
+search. BM25 ranks the ViewSonic VG2756-4K first.
+
+### Step 4: Semantic search with pgvector
+
+```bash
+psql -X -v ON_ERROR_STOP=1 -f sql/04_vector.sql
+```
+
+The script builds the HNSW index in about 2 minutes. It then loads the example search from
+`sql/04a_example_query.sql` and prints the 10 nearest products.
+
+### Step 5: Hybrid search in one SQL function
+
+```bash
+psql -X -v ON_ERROR_STOP=1 -f sql/05_hybrid_search.sql
+```
+
+You should see the ViewSonic VG2756-4K first, followed by the two ranked lists that Figure 2 draws.
+
+### Step 6: Measure quality, identifiers, and latency
+
+```bash
+psql -X -v ON_ERROR_STOP=1 -f sql/06_evaluate.sql           # quality, about 3 minutes
+psql -X -v ON_ERROR_STOP=1 -v reps=3 -f sql/07_latency.sql  # latency, about 10 minutes
+psql -X -v ON_ERROR_STOP=1 -f sql/08_identifiers.sql        # part numbers, seconds
+bash bench/run.sh                                           # throughput, about 9 minutes
+```
+
+**Confidence intervals and reranking.** For paired comparisons with confidence intervals, a breakdown by query type, and the effect of
 reranking (which calls Cohere Rerank 3.5 on Amazon Bedrock), run Python on your own machine. The
 access host has no internet access, so forward a local port to the cluster through it first:
 
@@ -215,7 +244,7 @@ Cohere Rerank 3.5 is not available in Amazon Bedrock in US East (Ohio), the prev
 Run `rerank.py` with `AWS_REGION` set to a Region that has the model. Add `--example-only` to print
 just the reranking example from the blog post.
 
-### 6. Give an agent the search tool
+### Step 7: Give an agent the search tool through AgentCore Gateway
 
 On the access host, create the read-only role the tool signs in as. It can run
 `hybrid_search()` and read `products`, no other walkthrough table, and it can't write. It has no
@@ -247,8 +276,8 @@ Code, Kiro or another MCP client to the Gateway, and how to check the template.
 ## Results
 
 Measured on 27 December 2026 with Aurora PostgreSQL 19.0.2 (preview), pg_textsearch 1.4.0 and
-pgvector 0.8.6 on a db.r8g.2xlarge writer. Your results can differ, because HNSW search is
-approximate and the preview can change.
+pgvector 0.8.6 on a db.r8g.2xlarge writer. [Reproduce the post](docs/reproduce.md) shows which script
+prints each number and how closely yours should match.
 
 **Shopping queries.** 141 queries, 140 of them scored. Condensed nDCG@10 uses only products that
 have a relevance judgment. Latency is server-side for a top-10 search, 423 samples per method, and
@@ -300,31 +329,26 @@ products qualify. Rebuilding the approximate HNSW index can also change the resu
 
 ## Repository layout
 
-```text
-.
-├── README.md                 You are here
-├── AGENTS.md                 Instructions for coding agents (CLAUDE.md imports it)
-├── docs/architecture.svg     The diagram above
-├── infra/
-│   ├── network.yaml          VPC, private subnets, VPC endpoints, access host
-│   └── agent.yaml            Lambda tool, AgentCore Gateway and Runtime
-├── sql/                      The walkthrough: run in order with psql, one file per step
-│   ├── 01_extensions.sql     Step 1   Confirm the preload; create pg_textsearch and vector
-│   ├── 02_load.sql           Step 2   Load the catalog, embeddings and judged queries
-│   ├── 03_bm25.sql           Step 3   GIN and BM25 indexes; keyword search three ways
-│   ├── 04_vector.sql         Step 4   HNSW index; semantic search
-│   ├── example_query.sql     Step 4   The example search and its embedding (04 loads it)
-│   ├── 05_hybrid_search.sql  Step 5   hybrid_search(): BM25 + vector with RRF
-│   ├── 06_evaluate.sql       Step 6   Top-50 runs for five methods; scoreboard
-│   ├── 07_latency.sql        Step 6   Server-side p50/p95 latency per method
-│   ├── 08_identifiers.sql    Step 6   Part-number test: 200 model numbers, searched exactly
-│   ├── 09_search_role.sql    Step 7   Read-only role for the search tool (IAM sign-in)
-│   └── 99_cleanup.sql                 Drop everything the walkthrough created
-├── bench/                    Step 6   Concurrency with pgbench: run.sh, setup.sql, scripts
-├── evaluation/               Step 6   Paired comparisons (analyze.py) and reranking (rerank.py)
-├── agent/                    Step 7   Lambda tool, Strands agent, MCP client setup
-└── data/                              Load files (downloaded) and their checksums
-```
+| Path | Step | What it contains |
+|---|:---:|---|
+| `data/` | – | Load files that you download, with their checksums and attribution |
+| `infra/network.yaml` | – | VPC, private subnets, VPC endpoints and access host |
+| `sql/01_extensions.sql` | 1 | Checks the preload and creates both extensions |
+| `sql/02_load.sql` | 2 | Loads the catalog, embeddings and judged queries |
+| `sql/03_bm25.sql` | 3 | GIN and BM25 indexes, and keyword search three ways |
+| `sql/04_vector.sql` | 4 | HNSW index and semantic search |
+| `sql/04a_example_query.sql` | 4 | The example search and its embedding, loaded by `04_vector.sql` |
+| `sql/05_hybrid_search.sql` | 5 | `hybrid_search()`, which fuses both lists with RRF |
+| `sql/06_evaluate.sql` | 6 | Quality of five methods on 141 judged queries |
+| `sql/07_latency.sql` | 6 | Server-side p50 and p95 latency |
+| `sql/08_identifiers.sql` | 6 | Search quality on 200 part numbers |
+| `bench/` | 6 | Throughput with pgbench at 1, 8 and 32 clients |
+| `evaluation/` | 6 | Confidence intervals (`analyze.py`) and reranking (`rerank.py`) |
+| `sql/09_search_role.sql` | 7 | Read-only role for the search tool |
+| `infra/agent.yaml` | 7 | Lambda tool, AgentCore Gateway and Runtime |
+| `agent/` | 7 | Lambda and agent code, deployment scripts and MCP client setup |
+| `sql/99_cleanup.sql` | – | Drops everything the walkthrough created in the database |
+| `docs/` | – | Architecture diagram, and where each number in the post comes from |
 
 ## Clean up
 
