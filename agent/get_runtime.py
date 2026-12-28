@@ -6,10 +6,11 @@ parsed response. This sends the same SigV4-signed GET and reads the field from t
 usage: python3 get_runtime.py <agent-runtime-id> [field]   (field defaults to platformVersion)
 """
 
+import http.client
 import json
 import os
 import sys
-import urllib.request
+from urllib.parse import quote
 
 import boto3
 from botocore.auth import SigV4Auth
@@ -19,14 +20,21 @@ REGION = os.environ.get("AWS_REGION", "us-east-1")
 
 
 def get_agent_runtime(runtime_id: str) -> dict:
-    url = f"https://bedrock-agentcore-control.{REGION}.amazonaws.com/runtimes/{runtime_id}/"
-    request = AWSRequest(method="GET", url=url)
+    host = f"bedrock-agentcore-control.{REGION}.amazonaws.com"
+    path = f"/runtimes/{quote(runtime_id, safe='')}/"
+    request = AWSRequest(method="GET", url=f"https://{host}{path}")
     credentials = boto3.Session().get_credentials().get_frozen_credentials()
     SigV4Auth(credentials, "bedrock-agentcore", REGION).add_auth(request)
-    with urllib.request.urlopen(
-        urllib.request.Request(url, headers=dict(request.headers)), timeout=30
-    ) as response:
-        return json.loads(response.read())
+    connection = http.client.HTTPSConnection(host, timeout=30)
+    try:
+        connection.request("GET", path, headers=dict(request.headers))
+        response = connection.getresponse()
+        body = response.read()
+    finally:
+        connection.close()
+    if response.status != 200:
+        sys.exit(f"GetAgentRuntime returned HTTP {response.status}: {body.decode()[:300]}")
+    return json.loads(body)
 
 
 def main() -> int:
