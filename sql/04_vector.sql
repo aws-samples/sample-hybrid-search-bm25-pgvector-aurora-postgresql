@@ -1,4 +1,4 @@
--- Step 4: HNSW index over the stored embeddings, then a semantic search for one judged query.
+-- Step 4: HNSW index over the stored embeddings, then a semantic search for one example query.
 \pset footer off
 -- Size maintenance_work_mem so the whole graph fits in memory: the finished index is about
 -- 4.3 GB for 553,911 x 1,024 dimensions. Give the build one worker per spare vCPU (7 on an
@@ -15,13 +15,13 @@ RESET maintenance_work_mem;
 RESET max_parallel_maintenance_workers;
 SELECT pg_size_pretty(pg_relation_size('products_embedding_hnsw')) AS hnsw_size;
 
--- ESCI-726: "1 ear wired headphones without mic"
+-- "27 inch 4K monitor USB-C 90W laptop charging", with its stored embedding
+\ir 04a_example_query.sql
 SET hnsw.ef_search = 100;
 SELECT p.product_id, left(p.title, 70) AS title,
        p.embedding <=> (
            SELECT q.embedding
-           FROM queries AS q
-           WHERE q.query_id = 'ESCI-726'
+           FROM example_query AS q
        ) AS distance
 FROM products AS p
 ORDER BY distance

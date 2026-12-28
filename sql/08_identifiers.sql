@@ -86,3 +86,15 @@ SELECT method,
 FROM first_hit
 GROUP BY method
 ORDER BY ranked_first_pct DESC, mrr_at_10 DESC;
+
+-- One part number up close: the first result per method, and where the right listing ranks
+SELECT r.method,
+       max(left(p.title, 60)) FILTER (WHERE r.rank = 1) AS first_result,
+       min(r.rank) FILTER (WHERE v.product_id IS NOT NULL) AS right_listing_rank
+FROM identifier_queries AS q
+JOIN identifier_runs AS r USING (n)
+JOIN products AS p USING (product_id)
+LEFT JOIN identifier_relevant AS v ON v.n = r.n AND v.product_id = r.product_id
+WHERE q.query_text = 'E523163'
+GROUP BY r.method
+ORDER BY r.method;

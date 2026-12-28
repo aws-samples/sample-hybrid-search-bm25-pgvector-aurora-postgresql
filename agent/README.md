@@ -71,7 +71,12 @@ field when they parse the response, so `get_runtime.py` reads it from the raw re
   statement timeout.
 - Model access in Amazon Bedrock for the two model IDs above in your Region.
 - An S3 bucket you own in the same Region for the code packages.
-- AWS CLI v2, `uv 0.11.21`, `zip`, and permission to create IAM roles (`CAPABILITY_NAMED_IAM`).
+- AWS CLI v2, `uv 0.11.21`, `zip`, `curl`, `shasum`, `uuidgen` and permission to create IAM roles
+  (`CAPABILITY_NAMED_IAM`).
+- Python 3.12–3.14 with the pinned boto3 and botocore packages for `get_runtime.py`. From the
+  repository root, activate the Step 6 environment with `source .venv/bin/activate`, then
+  run `cd agent`. If you skipped the evaluation, first run the two environment setup commands
+  in [Step 6](../README.md#step-6-measure-quality-identifiers-and-latency).
 
 ## Deploy
 
@@ -83,7 +88,7 @@ field when they parse the response, so `get_runtime.py` reads it from the raw re
    export VPC_ID=vpc-... SUBNET_IDS=subnet-...,subnet-...
    export DB_SECURITY_GROUP_ID=sg-...
    export CLUSTER_ENDPOINT=my-cluster.cluster-xxxx.us-east-1.rds.amazonaws.com
-   export DB_CLUSTER_RESOURCE_ID=$(aws rds describe-db-clusters --db-cluster-identifier my-cluster \
+   export DB_CLUSTER_RESOURCE_ID=$(aws rds describe-db-clusters --region "$AWS_REGION" --db-cluster-identifier my-cluster \
      --query 'DBClusters[0].DbClusterResourceId' --output text)
    ```
 
@@ -206,18 +211,17 @@ endpoint has private DNS off.
 
 ## Cost
 
-Standing cost is the two interface endpoints: 2 × $0.01 per hour in one AZ, about $15 a month
-in us-east-1, plus $0.01 per GB processed. Set `CreateVpcEndpoints=false` to avoid it when the VPC
-already has them. Everything else is charged per use: Lambda requests and duration, Gateway tool
-calls, AgentCore Runtime CPU and memory only while a session is active, Bedrock tokens for
-Claude and Cohere Embed v4, CloudWatch Logs and the S3 packages. An idle stack costs nothing
-beyond the endpoints. Check current prices on the AWS pricing pages before relying on these.
+The agent stack creates one Bedrock Runtime interface endpoint in one Availability Zone.
+Endpoint hours and data processing incur charges. Set `CreateVpcEndpoints=false` when the VPC
+already has a suitable endpoint or outbound connectivity. Account for model calls, Lambda,
+AgentCore Gateway and Runtime, log retention, and S3 storage. The separate network stack and
+Aurora cluster also incur charges until you remove them.
 
 ## Tear down
 
 ```sh
-aws cloudformation delete-stack --stack-name "$STACK_NAME"
-aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME"
+aws cloudformation delete-stack --region "$AWS_REGION" --stack-name "$STACK_NAME"
+aws cloudformation wait stack-delete-complete --region "$AWS_REGION" --stack-name "$STACK_NAME"
 ```
 
 Deleting the stack removes the ingress rule it added to the cluster's security group. The Lambda's
