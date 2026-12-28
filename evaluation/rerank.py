@@ -1,7 +1,7 @@
 """Step 6, reranking: Cohere Rerank 3.5 on Amazon Bedrock over the top 50 candidates.
 
-Reranks two candidate lists for every query: the top 50 from hybrid_search() and the top 50
-from the HNSW index. Each document is the listing's first 2,000 characters of search_text.
+Reranks two candidate lists for each evaluation query: the top 50 from hybrid_search() and the
+top 50 from the HNSW index. Each document is the listing's first 2,000 characters of search_text.
 Run after sql/06_evaluate.sql and sql/08_identifiers.sql, with the PG* environment set and AWS
 credentials for a Region where `cohere.rerank-v3-5:0` is available (AWS_REGION, default
 us-east-1).
@@ -11,9 +11,15 @@ scores each method's own top 10 with unjudged products counted as not relevant: 
 exact products in the top 10, with paired bootstrap 95% confidence intervals. For the part
 numbers it reports how often a listing with the model number ranks first and in the top 10.
 
+For Figure 3, also rerank the top 50 hybrid results for the single row in example_query
+(loaded by sql/04_vector.sql). Print each product's fused rank, reranked rank and relevance
+score separately. This example never enters the evaluation tables, scores or latency samples.
+
 usage: python3 evaluation/rerank.py
+       python3 evaluation/rerank.py --example-only  # after sql/05_hybrid_search.sql
 """
 
+import argparse
 import json
 import math
 import os
@@ -41,15 +47,48 @@ bedrock = boto3.client("bedrock-runtime", region_name=os.environ.get("AWS_REGION
                        config=Config(retries={"max_attempts": 10, "mode": "adaptive"}))
 
 
-def rerank(query: str, ids: list[int], docs: dict[int, str]) -> tuple[list[int], float]:
-    """Return the ids in reranked order and the call's latency in milliseconds."""
+def rerank_scored(query: str, ids: list[int],
+                  docs: dict[int, str]) -> tuple[list[tuple[int, float]], float]:
+    """Map the model's zero-based document indices back to product IDs in relevance order."""
     body = {"query": query, "documents": [docs[i] for i in ids], "top_n": len(ids),
             "api_version": 2}
     start = time.perf_counter()
     response = bedrock.invoke_model(modelId=MODEL_ID, body=json.dumps(body),
                                     contentType="application/json", accept="application/json")
     elapsed = (time.perf_counter() - start) * 1000
-    return [ids[r["index"]] for r in json.loads(response["body"].read())["results"]], elapsed
+    results = json.loads(response["body"].read())["results"]
+    return [(ids[r["index"]], r["relevance_score"]) for r in results], elapsed
+
+
+def rerank(query: str, ids: list[int], docs: dict[int, str]) -> tuple[list[int], float]:
+    """Return the ids in reranked order and the call's latency in milliseconds."""
+    scored, elapsed = rerank_scored(query, ids, docs)
+    return [pid for pid, _ in scored], elapsed
+
+
+def monitor_example(conn: psycopg.Connection) -> None:
+    """Print Figure 3 independently of the shopping and part-number evaluations."""
+    examples = conn.execute("SELECT query_text, embedding::text FROM example_query").fetchall()
+    if len(examples) != 1:
+        raise ValueError("Expected one example_query row. Run sql/example_query.sql first.")
+    query, embedding = examples[0]
+    rows = conn.execute(
+        "SELECT h.product_id, h.title, left(p.search_text, %s) "
+        "FROM hybrid_search(%s, %s::vector, %s) AS h JOIN products AS p USING (product_id) "
+        "ORDER BY h.rrf_score DESC, h.product_id",
+        (DOC_CHARS, query, embedding, CANDIDATES),
+    ).fetchall()
+    if not rows:
+        raise ValueError("No hybrid candidates for the example query.")
+    ids = [pid for pid, _, _ in rows]
+    docs = {pid: text for pid, _, text in rows}
+    scored, _ = rerank_scored(query, ids, docs)
+    print(f"Figure 3 — {query}")
+    print("product_id  fused_rank  reranked_rank   score  title")
+    by_id = {pid: (rank, title) for rank, (pid, title, _) in enumerate(rows, 1)}
+    for rank, (pid, score) in enumerate(scored, 1):
+        fused, title = by_id[pid]
+        print(f"{pid:10d}  {fused:10d}  {rank:13d}  {score:.4f}  {title}")
 
 
 def rerank_lists(conn: psycopg.Connection, rows: list[tuple]) -> tuple[dict, list[float]]:
@@ -132,7 +171,14 @@ def part_numbers(conn: psycopg.Connection) -> list[float]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Evaluate reranking and reproduce Figure 3.")
+    parser.add_argument("--example-only", action="store_true",
+                        help="Run just the monitor example without writing evaluation results.")
+    args = parser.parse_args()
     with psycopg.connect() as conn:
+        monitor_example(conn)
+        if args.example_only:
+            return
         ms = sorted(shopping(conn) + part_numbers(conn))
     print(f"Rerank calls ({len(ms)} of {CANDIDATES} documents): p50 {ms[len(ms) // 2]:.0f} ms, "
           f"p95 {ms[int(len(ms) * 0.95)]:.0f} ms (client-side)")
