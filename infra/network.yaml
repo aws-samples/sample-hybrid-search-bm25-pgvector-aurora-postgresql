@@ -13,7 +13,7 @@ Metadata:
       - Label: {default: Network}
         Parameters: [VpcCidr, AvailabilityZoneA, AvailabilityZoneB]
       - Label: {default: Aurora cluster}
-        Parameters: [ClusterIdentifier]
+        Parameters: [ClusterIdentifier, DatabaseEnvironment]
       - Label: {default: Client host}
         Parameters: [HostInstanceType, HostImageId, DataBucketName]
 
@@ -58,6 +58,11 @@ Parameters:
       Leave empty to use the pinned Amazon Linux 2023 2023.12.20261120.0 arm64 AMI for this
       Region (us-east-1 or us-east-2). In another Region, give that release's arm64 AMI ID.
       The client packages are pinned to the same release.
+  DatabaseEnvironment:
+    Type: String
+    AllowedValues: [preview, standard]
+    Default: preview
+    Description: Use preview for the RDS Database Preview Environment, standard for regular RDS.
   ClusterIdentifier:
     Type: String
     Default: apg19-hybrid-search
@@ -80,6 +85,7 @@ Mappings:
     us-east-2: {Al2023Arm64: ami-0e0dc3e6fb1778218}
 
 Conditions:
+  IsPreview: !Equals [!Ref DatabaseEnvironment, preview]
   HasDataBucket: !Not [!Equals [!Ref DataBucketName, ""]]
   UsePinnedImage: !Equals [!Ref HostImageId, ""]
 
@@ -258,12 +264,16 @@ Resources:
                 Action: secretsmanager:GetSecretValue
                 Resource: !Sub
                   - arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:${Name}
-                  - {Name: "secret:rds!cluster-*"}
+                  - Name: !If
+                      - IsPreview
+                      - !Sub "secret:rds-preview-${AWS::Region}!cluster-*"
+                      - "secret:rds!cluster-*"
                 Condition:
                   StringEquals:
                     aws:ResourceTag/aws:rds:primaryDBClusterArn: !Sub
-                      - arn:${AWS::Partition}:rds:${AWS::Region}:${AWS::AccountId}:cluster:${Id}
-                      - {Id: !Ref ClusterIdentifier}
+                      - arn:${AWS::Partition}:${Service}:${AWS::Region}:${AWS::AccountId}:cluster:${Id}
+                      - Id: !Ref ClusterIdentifier
+                        Service: !If [IsPreview, rds-preview, rds]
         - !If
           - HasDataBucket
           - PolicyName: data-bucket
@@ -378,7 +388,7 @@ Outputs:
   CreateDbSubnetGroupCommand:
     Description: >-
       Paste this before Step 1 to create the DB subnet group in the Database Preview
-      Environment. After general availability, drop the --endpoint-url option.
+      Environment. For regular RDS, set DatabaseEnvironment=standard and drop --endpoint-url.
     Value: !Sub >-
       aws rds create-db-subnet-group --region ${AWS::Region}
       --endpoint-url https://rds-preview.${AWS::Region}.amazonaws.com
