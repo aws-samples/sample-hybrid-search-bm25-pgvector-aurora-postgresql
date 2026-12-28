@@ -13,7 +13,7 @@ numbers it reports how often a listing with the model number ranks first and in 
 
 For Figure 3, also rerank the top 50 hybrid results for the single row in example_query
 (loaded by sql/04_vector.sql). Print each product's fused rank, reranked rank and relevance
-score separately. This example never enters the evaluation tables, scores or latency samples.
+score at model precision. This example never enters evaluation tables, scores or latency samples.
 
 usage: python3 evaluation/rerank.py
        python3 evaluation/rerank.py --example-only  # after sql/05_hybrid_search.sql
@@ -84,11 +84,11 @@ def monitor_example(conn: psycopg.Connection) -> None:
     docs = {pid: text for pid, _, text in rows}
     scored, _ = rerank_scored(query, ids, docs)
     print(f"Figure 3 — {query}")
-    print("product_id  fused_rank  reranked_rank   score  title")
+    print("product_id  fused_rank  reranked_rank       score  title")
     by_id = {pid: (rank, title) for rank, (pid, title, _) in enumerate(rows, 1)}
     for rank, (pid, score) in enumerate(scored, 1):
         fused, title = by_id[pid]
-        print(f"{pid:10d}  {fused:10d}  {rank:13d}  {score:.4f}  {title}")
+        print(f"{pid:10d}  {fused:10d}  {rank:13d}  {score!s:>10}  {title}")
 
 
 def rerank_lists(conn: psycopg.Connection, rows: list[tuple]) -> tuple[dict, list[float]]:

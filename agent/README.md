@@ -71,7 +71,12 @@ field when they parse the response, so `get_runtime.py` reads it from the raw re
   statement timeout.
 - Model access in Amazon Bedrock for the two model IDs above in your Region.
 - An S3 bucket you own in the same Region for the code packages.
-- AWS CLI v2, `uv 0.11.21`, `zip`, and permission to create IAM roles (`CAPABILITY_NAMED_IAM`).
+- AWS CLI v2, `uv 0.11.21`, `zip`, `curl`, `shasum`, `uuidgen` and permission to create IAM roles
+  (`CAPABILITY_NAMED_IAM`).
+- Python 3.12–3.14 with the pinned boto3 and botocore packages for `get_runtime.py`. From the
+  repository root, activate the Step 6 environment with `source .venv/bin/activate`, then
+  run `cd agent`. If you skipped the evaluation, first run the two environment setup commands
+  in [Step 6](../README.md#step-6-measure-quality-identifiers-and-latency).
 
 ## Deploy
 

@@ -10,14 +10,27 @@ and one in `sql/08_identifiers.sql`. They are not stored in git because of their
 | `stage_embedding.bin` | PostgreSQL binary COPY | 554,052 | `stage_embedding`: 553,911 product and 141 query vectors |
 | `identifier_queries.copy` | PostgreSQL text COPY | 200 | `identifier_queries` (`sql/08`): model numbers with their query vectors |
 
-The download location will be added here when the blog post is published. Put the four files in
-this folder, then check them against `MANIFEST.json` before loading:
+## Obtain and verify the four files
+
+The public release is pending. Obtain the approved bundle before creating AWS resources.
+Allow 4 GB of free space for the uncompressed files. Run the commands from the repository root.
+
+If you have the four gzip assets, point `DATA_URL` to their HTTPS directory or an absolute
+`file://` directory. Each asset has the filename in the table followed by `.gz`.
 
 ```bash
-cd data
-jq -r '.files[] | "\(.sha256)  \(.name)"' MANIFEST.json | sha256sum -c -   # Linux
-jq -r '.files[] | "\(.sha256)  \(.name)"' MANIFEST.json | shasum -a 256 -c - # macOS
+bash download.sh "${DATA_URL:?Set DATA_URL to the directory containing the four gzip assets}"
 ```
+
+If you already have the four uncompressed files, place them in `data/` and run:
+
+```bash
+bash download.sh --verify
+```
+
+The script checks byte counts and SHA-256 hashes against [MANIFEST.json](MANIFEST.json).
+It reuses verified files and stops on a mismatch. Check any existing file before moving it
+aside and retrying. Interrupted downloads can leave a `.part.*` file, which the upload excludes.
 
 ## How the files were prepared
 

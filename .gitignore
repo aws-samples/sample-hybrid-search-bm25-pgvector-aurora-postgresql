@@ -1,6 +1,8 @@
 # Load files are downloaded, not stored in git (see data/README.md)
 data/*.copy
 data/*.bin
+data/*.gz
+data/*.part.*
 
 # Local results
 bench/results/

@@ -45,7 +45,9 @@ separate search system to load or keep in sync.
 
 - An AWS account with access to the Amazon RDS Database Preview Environment in US East (Ohio).
 - The sample data files. See [data/README.md](data/README.md).
-- AWS CLI v2 and the Session Manager plugin.
+- AWS CLI v2, the Session Manager plugin, Bash, curl, gzip, jq, uuidgen and shasum.
+- For Step 6 analysis and Step 7 deployment, Python 3.12–3.14 with pip and venv. Reranking
+  needs access to Cohere Rerank 3.5 in US East (N. Virginia).
 - For Step 7: Amazon Bedrock access to Cohere Embed v4 and Claude, `uv 0.11.21`, `zip`,
   and permission to create IAM roles. See [agent/README.md](agent/README.md).
 
@@ -59,22 +61,31 @@ from the post, see [Reproduce the post](docs/reproduce.md).
 
 ### Before you start
 
-**A. Stage the files in Amazon S3.** The access host has no internet access, so it reads everything from an S3 bucket in your account.
-From your machine, with the load files and the RDS CA bundle in `data/` (see
-[data/README.md](data/README.md)):
+**A. Stage the files in Amazon S3.** Obtain the [data files](data/README.md) before creating
+resources. The private access host reads the walkthrough files from a dedicated S3 bucket.
+
+Use a clean checkout and a test environment. If any of the stack or database names below are
+already in use, stop before deploying. Start Bash in the repository root and keep that terminal
+open through cleanup. The first block enables exit on error for setup.
 
 ```bash
-BUCKET=<your-bucket-name>
-aws s3 mb "s3://$BUCKET" --region us-east-2
+set -eo pipefail
+export AWS_REGION=us-east-2 AWS_PAGER=""
+bash download.sh --verify
 curl -fsSo data/global-bundle.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
-# Start from a clean checkout. Upload only the walkthrough files to a dedicated bucket.
-aws s3 sync sql/ "s3://$BUCKET/repo/sql/"
-aws s3 sync bench/ "s3://$BUCKET/repo/bench/" --exclude "results/*"
-aws s3 sync data/ "s3://$BUCKET/repo/data/" --exclude "*" --include "*.copy" \
-  --include "stage_embedding.bin" --include "global-bundle.pem" --include "MANIFEST.json"
+jq -er '.ca_bundle | "\(.sha256)  data/global-bundle.pem"' data/MANIFEST.json | shasum -a 256 -c -
+BUCKET="hybrid-search-$(uuidgen | tr '[:upper:]' '[:lower:]')"
+aws s3 mb "s3://$BUCKET" --region us-east-2
+aws s3 sync sql/ "s3://$BUCKET/repo/sql/" --exclude "*" --include "*.sql"
+aws s3 sync bench/ "s3://$BUCKET/repo/bench/" --exclude "*" \
+  --include "*.pgbench" --include "run.sh" --include "setup.sql"
+for file in stage_product.copy stage_judgment.copy stage_embedding.bin identifier_queries.copy global-bundle.pem MANIFEST.json; do
+  aws s3 cp "data/$file" "s3://$BUCKET/repo/data/$file"
+done
 ```
 
-**B. Deploy the network.**
+**B. Deploy the network.** For the throughput comparison, append `HostInstanceType=c7g.2xlarge`
+to the parameter overrides. The default t4g.small costs less and can limit throughput.
 
 ```bash
 aws cloudformation deploy --region us-east-2 \
@@ -83,6 +94,15 @@ aws cloudformation deploy --region us-east-2 \
   --capabilities CAPABILITY_IAM \
   --parameter-overrides DataBucketName="$BUCKET" DatabaseEnvironment=preview \
     ClusterIdentifier=apg19-hybrid-search AvailabilityZoneA=us-east-2a AvailabilityZoneB=us-east-2b
+
+network_value() {
+  aws cloudformation describe-stacks --region us-east-2 --stack-name hybrid-search-network \
+    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
+}
+HOST_ID=$(network_value HostInstanceId)
+DB_SECURITY_GROUP_ID=$(network_value DbSecurityGroupId)
+SUBNET_IDS=$(network_value SubnetIds)
+VPC_ID=$(network_value VpcId)
 ```
 
 Preview clusters name their managed secret differently from standard ones, and
@@ -115,19 +135,25 @@ rds create-db-parameter-group \
 LIBS=$(rds describe-engine-default-parameters --db-parameter-group-family aurora-postgresql19 \
   --query "EngineDefaults.Parameters[?ParameterName=='shared_preload_libraries'].ParameterValue" \
   --output text)
-echo "$LIBS"    # pg_stat_statements on the 19.0 preview
-PRELOAD="ParameterName=shared_preload_libraries,ParameterValue='$LIBS,pg_textsearch'"
+case "$LIBS" in
+  None|"") LIBS=pg_textsearch ;;
+  *) LIBS="$LIBS,pg_textsearch" ;;
+esac
+PRELOAD="ParameterName=shared_preload_libraries,ParameterValue='$LIBS'"
 rds modify-db-parameter-group --db-parameter-group-name apg19-hybrid-search \
   --parameters "$PRELOAD,ApplyMethod=pending-reboot"
 
-# The cluster, in the network stack's private subnets. First run the stack's
-# CreateDbSubnetGroupCommand output; it creates a subnet group named hybrid-search-network.
+# The subnet group and cluster in the network stack's private subnets
+IFS=, read -r subnet_a subnet_b <<< "$SUBNET_IDS"
+rds create-db-subnet-group --db-subnet-group-name hybrid-search-network \
+  --db-subnet-group-description "Private subnets for the hybrid search walkthrough" \
+  --subnet-ids "$subnet_a" "$subnet_b"
 rds create-db-cluster --db-cluster-identifier apg19-hybrid-search \
   --engine aurora-postgresql --engine-version 19.0 \
   --master-username postgres --manage-master-user-password \
   --enable-iam-database-authentication \
   --db-subnet-group-name hybrid-search-network \
-  --vpc-security-group-ids <DbSecurityGroupId> \
+  --vpc-security-group-ids "$DB_SECURITY_GROUP_ID" \
   --storage-encrypted
 
 # A writer that starts with the parameter group
@@ -137,30 +163,44 @@ rds create-db-instance --db-instance-identifier apg19-hybrid-search-1 \
   --db-parameter-group-name apg19-hybrid-search --no-publicly-accessible \
   --no-auto-minor-version-upgrade
 rds wait db-instance-available --db-instance-identifier apg19-hybrid-search-1
+cluster_value() {
+  rds describe-db-clusters --db-cluster-identifier apg19-hybrid-search \
+    --query "DBClusters[0].$1" --output text
+}
+CLUSTER_ENDPOINT=$(cluster_value Endpoint)
+SECRET_ARN=$(cluster_value MasterUserSecret.SecretArn)
+DB_CLUSTER_RESOURCE_ID=$(cluster_value DbClusterResourceId)
 ```
 
-If `echo "$LIBS"` prints `None` or nothing, set `ParameterValue=pg_textsearch` instead. To add
-pg_textsearch to an existing cluster, attach the parameter group with `modify-db-instance
+To add pg_textsearch to an existing cluster, attach the parameter group with `modify-db-instance
 --db-parameter-group-name`, then reboot each instance that serves search. IAM database
 authentication is for Step 7: the agent's search tool signs in with a short-lived token instead
 of a password.
 
-Connect to the access host:
+Print the three settings for the access host, then start a Session Manager shell. The printed
+values identify the bucket, cluster and secret. They contain no password.
 
 ```bash
-aws ssm start-session --region us-east-2 --target <HostInstanceId>
+printf 'BUCKET=%q\nPGHOST=%q\nSECRET_ARN=%q\n' "$BUCKET" "$CLUSTER_ENDPOINT" "$SECRET_ARN"
+set +e  # Keep this terminal open when a Session Manager connection ends.
+aws ssm start-session --region us-east-2 --target "$HOST_ID"
 ```
 
-On the host, copy the repository and data from the bucket, then point psql at the cluster. The
-password stays in the RDS-managed secret:
+On the host, run `exec bash`, paste the three assignment lines, then run the following commands.
+Verify the files again before using the RDS-managed password. Use this shell for the SQL steps. If the
+session expires, reconnect and repeat this block, including the assignments.
 
 ```bash
-aws s3 sync "s3://<your-bucket-name>/repo/" ~/hybrid-search && cd ~/hybrid-search
-jq -r '.ca_bundle | "\(.sha256)  data/global-bundle.pem"' data/MANIFEST.json | sha256sum -c -
-export PGHOST=<cluster endpoint> PGUSER=postgres PGDATABASE=postgres
+set -eo pipefail
+export AWS_REGION=us-east-2 AWS_PAGER=""
+aws s3 sync "s3://${BUCKET:?}/repo/" ~/hybrid-search
+cd ~/hybrid-search
+jq -er '.files[], .ca_bundle | "\(.sha256)  data/\(.name)"' data/MANIFEST.json | sha256sum -c -
+export PGHOST PGUSER=postgres PGDATABASE=postgres
 export PGSSLMODE=verify-full PGSSLROOTCERT="$PWD/data/global-bundle.pem"
-export PGPASSWORD="$(aws secretsmanager get-secret-value --region us-east-2 \
-  --secret-id <MasterUserSecret ARN> --query SecretString --output text | jq -r .password)"
+PGPASSWORD=$(aws secretsmanager get-secret-value --region us-east-2 \
+  --secret-id "${SECRET_ARN:?}" --query SecretString --output text | jq -er .password)
+export PGPASSWORD
 ```
 
 Then create the extensions. Run this and every later `psql` command on the access host, from
@@ -219,50 +259,70 @@ psql -X -v ON_ERROR_STOP=1 -f sql/08_identifiers.sql        # part numbers, seco
 bash bench/run.sh                                           # throughput, about 9 minutes
 ```
 
+Scripts 06 and 08 may warn that the BM25 IDF cache holds 64 terms. The additional terms are
+not cached. Both scripts completed with this warning on the reference run.
+
+For an optional exact cosine search and a check of the charging claims, run
+`psql -X -v ON_ERROR_STOP=1 -f sql/08a_exact_check.sql` after the benchmarks. It scans the
+catalog twice. See [Reproduce the post](docs/reproduce.md) for the expected ranks.
+
 **Confidence intervals and reranking.** For paired comparisons with confidence intervals, a breakdown by query type, and the effect of
 reranking (which calls Cohere Rerank 3.5 on Amazon Bedrock), run Python on your own machine. The
-access host has no internet access, so forward a local port to the cluster through it first:
+access host has no internet access. Run `exit` on the host to return to your original terminal.
+Open a second local Bash terminal in the repository root. Run the first command below in the original
+terminal, paste the two printed assignments into the second, and start the tunnel in the original.
 
 ```bash
-aws ssm start-session --region us-east-2 --target <HostInstanceId> \
+printf 'PGHOST=%q\nSECRET_ARN=%q\n' "$CLUSTER_ENDPOINT" "$SECRET_ARN"
+aws ssm start-session --region us-east-2 --target "$HOST_ID" \
   --document-name AWS-StartPortForwardingSessionToRemoteHost \
-  --parameters "host=<cluster endpoint>,portNumber=5432,localPortNumber=15432"
-# in another terminal: keep the real hostname for TLS and send TCP to the tunnel
-export PGHOST=<cluster endpoint> PGHOSTADDR=127.0.0.1 PGPORT=15432 PGUSER=postgres
-export PGSSLMODE=verify-full PGSSLROOTCERT="$PWD/data/global-bundle.pem" PGPASSWORD=<from the secret>
+  --parameters "host=$CLUSTER_ENDPOINT,portNumber=5432,localPortNumber=15432"
 ```
 
-With Python 3.12, 3.13 or 3.14:
+In the second terminal, keep the real hostname for TLS and send TCP to the tunnel. The full
+rerank run sends catalog text to Bedrock and incurs model charges. For just the monitor query,
+append `--example-only` to the rerank command.
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install --require-hashes -r evaluation/requirements.txt
+set -eo pipefail
+python3 -m venv .venv
+.venv/bin/pip install --require-hashes -r evaluation/requirements.txt
+export PGHOST PGHOSTADDR=127.0.0.1 PGPORT=15432 PGUSER=postgres PGDATABASE=postgres
+export PGSSLMODE=verify-full PGSSLROOTCERT="$PWD/data/global-bundle.pem"
+PGPASSWORD=$(aws secretsmanager get-secret-value --region us-east-2 \
+  --secret-id "${SECRET_ARN:?}" --query SecretString --output text | jq -er .password)
+export PGPASSWORD
 .venv/bin/python evaluation/analyze.py
 AWS_REGION=us-east-1 .venv/bin/python evaluation/rerank.py
+unset PGPASSWORD
 ```
 
 Cohere Rerank 3.5 is not available in Amazon Bedrock in US East (Ohio), the preview's Region.
-Run `rerank.py` with `AWS_REGION` set to a Region that has the model. Add `--example-only` to print
-just the reranking example from the blog post.
+When the evaluation finishes, stop the tunnel with Ctrl+C in the original terminal.
 
 ### Step 7: Give an agent the search tool through AgentCore Gateway
 
-On the access host, create the read-only role the tool signs in as. It can run
-`hybrid_search()` and read `products`, no other walkthrough table, and it can't write. It has no
-password:
+Reconnect to the access host as in Step 1, including the shell settings. Create the tool's
+read-only role. It can run `hybrid_search()` and read `products`. It has no password and cannot
+write to the walkthrough tables.
 
 ```bash
 psql -X -v ON_ERROR_STOP=1 -f sql/09_search_role.sql
 ```
 
-On your machine, follow the [agent deployment instructions](agent/README.md#deploy) to set
-the network and cluster variables. Use the preview endpoint to look up the cluster resource ID.
-From the repository root, set the Ohio Region and disable reranking before you build.
+Exit the host shell. In the original local terminal, use the variables from Step 1, the verified
+CA bundle and the same dedicated bucket. Run from the repository root. The Ohio deployment
+skips reranking. The deployment check needs boto3. Activate the virtual environment from
+Step 6 here, even if you created it in another terminal. If you skipped the evaluation, run
+the Step 6 `venv` and `pip install` commands first.
 
 ```bash
+source .venv/bin/activate
 export AWS_REGION=us-east-2 STACK_NAME=hybrid-search-agent RERANK_MODEL_ID=""
-export ARTIFACT_BUCKET="$BUCKET"
-cd agent && ./build.sh && ./deploy.sh
-./invoke.sh "Find the ViewSonic VG2756-4K and two alternatives with USB-C charging"
+export ARTIFACT_BUCKET="${BUCKET:?}" CA_BUNDLE="$PWD/data/global-bundle.pem"
+export VPC_ID SUBNET_IDS DB_SECURITY_GROUP_ID CLUSTER_ENDPOINT DB_CLUSTER_RESOURCE_ID
+cd agent && ./build.sh && ./deploy.sh && \
+  ./invoke.sh "Find the ViewSonic VG2756-4K and two alternatives with USB-C charging"
 ```
 
 The tool is an AWS Lambda function that signs in as `search_tool` with an IAM authentication
@@ -275,7 +335,7 @@ Code, Kiro or another MCP client to the Gateway, and how to check the template.
 
 ## Results
 
-Measured on 27 December 2026 with Aurora PostgreSQL 19.0.2 (preview), pg_textsearch 1.4.0 and
+Measured on 28 December 2026 (UTC) with Aurora PostgreSQL 19.0.2 (preview), pg_textsearch 1.4.0 and
 pgvector 0.8.6 on a db.r8g.2xlarge writer. [Reproduce the post](docs/reproduce.md) shows which script
 prints each number and how closely yours should match.
 
@@ -285,11 +345,11 @@ excludes network time and embedding.
 
 | Method | Condensed nDCG@10 | Exact matches in top 10 | p50 (ms) | p95 (ms) |
 |---|---:|---:|---:|---:|
-| Full-text, match any word (OR) | 0.037 | 1 | 520.7 | 3,819.3 |
-| Full-text, match all words (AND) | 0.293 | 31 | 4.1 | 111.6 |
+| Full-text, match any word (OR) | 0.037 | 1 | 513.7 | 3,817.2 |
+| Full-text, match all words (AND) | 0.293 | 31 | 4.1 | 111.2 |
 | BM25 (pg_textsearch) | 0.295 | 25 | 1.2 | 4.6 |
-| Semantic (pgvector HNSW) | 0.392 | 45 | 1.5 | 2.4 |
-| Hybrid, equal weights | 0.374 | 42 | 20.5 | 28.2 |
+| Semantic (pgvector HNSW) | 0.392 | 45 | 1.5 | 2.2 |
+| Hybrid, equal weights | 0.374 | 42 | 20.3 | 28.0 |
 
 **Part numbers.** 200 model numbers, searched exactly.
 
@@ -297,41 +357,51 @@ excludes network time and embedding.
 |---|---:|---:|---:|
 | Full-text, match all words (AND) | 96.5% | 99.0% | 0.975 |
 | BM25 (pg_textsearch) | 95.0% | 99.5% | 0.965 |
-| Semantic (pgvector HNSW) | 7.5% | 12.0% | 0.093 |
-| Hybrid, equal weights | 43.0% | 98.0% | 0.682 |
-| Hybrid, keyword weight 2 | 88.5% | 98.5% | 0.917 |
+| Semantic (pgvector HNSW) | 8.5% | 12.5% | 0.099 |
+| Hybrid, equal weights | 45.5% | 97.0% | 0.695 |
+| Hybrid, keyword weight 2 | 88.0% | 98.5% | 0.919 |
 | Hybrid, then Cohere Rerank 3.5 | 96.0% | 99.0% | 0.970 |
 
 Semantic search did best on descriptive shopping queries and worst on part numbers. Hybrid search
 handles both, and its weights let you favor one side. BM25 and matching all words were
-statistically tied on the shopping queries.
+close on the shopping queries. The paired 95% confidence interval for their difference
+in condensed nDCG@10 included zero. BM25 beat matching any word on 55 queries, lost on three
+and tied on 82. It found 25 exact matches in the top 10, compared with one for matching any word.
 
 To compare throughput with the blog post, set `HostInstanceType=c7g.2xlarge` when you deploy the
-network. The template defaults to a smaller t4g.small host.
+network. The template defaults to a smaller t4g.small host. In 60-second tests with 1, 8 and
+32 clients, hybrid search averaged 47, 369 and 295 searches per second. At 8 and 32 clients,
+average latency was 22 and 108 ms.
 
 ## Using `hybrid_search()`
 
+Run this in psql after Step 5. For your own searches, supply the new text and its corresponding
+Cohere Embed v4 `search_query` vector together.
+
 ```sql
-SELECT product_id, title, keyword_rank, semantic_rank
-FROM hybrid_search(
-    query_text      => 'VG2756-4K monitor with USB-C charging',
-    query_embedding => :'query_vector'::vector,  -- Cohere Embed v4, input_type search_query
-    match_count     => 10,                       -- 1 to 50
-    keyword_weight  => 1.0,                      -- raise for exact identifiers
-    semantic_weight => 1.0,                      -- raise for descriptive requests
-    rrf_k           => 60);
+SELECT h.product_id, h.title, h.keyword_rank, h.semantic_rank
+FROM example_query AS q
+CROSS JOIN LATERAL hybrid_search(
+    query_text      => q.query_text,
+    query_embedding => q.embedding,
+    match_count     => 10,
+    keyword_weight  => 1.0,
+    semantic_weight => 1.0,
+    rrf_k           => 60) AS h
+ORDER BY h.rrf_score DESC, h.product_id;
 ```
 
 Each list contributes `weight / (rrf_k + rank)`. `keyword_rank` and `semantic_rank` show where
 every result came from. The function reads up to 100 candidates from each index and keeps up to 50
-after ordering ties by `product_id`. Ties across the 100-candidate boundary can change which
+per list after ordering ties by `product_id`. Ties across the 100-candidate boundary can change which
 products qualify. Rebuilding the approximate HNSW index can also change the results.
 
 ## Repository layout
 
 | Path | Step | What it contains |
 |---|:---:|---|
-| `data/` | – | Load files that you download, with their checksums and attribution |
+| `download.sh` | – | Fetch and verify the four files or verify existing copies |
+| `data/` | – | Load files, checksums and attribution |
 | `infra/network.yaml` | – | VPC, private subnets, VPC endpoints and access host |
 | `sql/01_extensions.sql` | 1 | Checks the preload and creates both extensions |
 | `sql/02_load.sql` | 2 | Loads the catalog, embeddings and judged queries |
@@ -342,6 +412,7 @@ products qualify. Rebuilding the approximate HNSW index can also change the resu
 | `sql/06_evaluate.sql` | 6 | Quality of five methods on 141 judged queries |
 | `sql/07_latency.sql` | 6 | Server-side p50 and p95 latency |
 | `sql/08_identifiers.sql` | 6 | Search quality on 200 part numbers |
+| `sql/08a_exact_check.sql` | 6 | Optional exact cosine ranks and charging checks |
 | `bench/` | 6 | Throughput with pgbench at 1, 8 and 32 clients |
 | `evaluation/` | 6 | Confidence intervals (`analyze.py`) and reranking (`rerank.py`) |
 | `sql/09_search_role.sql` | 7 | Read-only role for the search tool |
@@ -356,19 +427,22 @@ Only remove resources that you created for this walkthrough. The SQL script drop
 walkthrough objects and both extensions. The cluster command skips the final snapshot,
 and the bucket command deletes everything in the dedicated bucket.
 
-On the access host, run this from the walkthrough root in the test database.
+Reconnect to the access host as in Step 1. Run this from the walkthrough root in the test database.
 
 ```bash
-psql -X -v ON_ERROR_STOP=1 -f sql/99_cleanup.sql
+psql -X -v ON_ERROR_STOP=1 --single-transaction -f sql/99_cleanup.sql
 ```
 
-On your machine, use the preview `rds` function and the dedicated `BUCKET` from setup.
-Skip the first two commands if you skipped the agent.
+Exit the host shell. In the original terminal, use the preview `rds` function and the dedicated
+`BUCKET` from setup. If you deployed the agent, record the stack's `RuntimeId` output before
+deleting it. Follow [agent cleanup](agent/README.md#tear-down) for the runtime log group
+that can remain after stack deletion. Skip the two agent stack commands if you skipped Step 7.
+Wait for each operation to succeed before continuing.
 
 ```bash
 aws cloudformation delete-stack --region us-east-2 --stack-name hybrid-search-agent
 aws cloudformation wait stack-delete-complete --region us-east-2 --stack-name hybrid-search-agent
-rds delete-db-instance --db-instance-identifier apg19-hybrid-search-1
+rds delete-db-instance --db-instance-identifier apg19-hybrid-search-1 --skip-final-snapshot
 rds wait db-instance-deleted --db-instance-identifier apg19-hybrid-search-1
 rds delete-db-cluster --db-cluster-identifier apg19-hybrid-search --skip-final-snapshot
 rds wait db-cluster-deleted --db-cluster-identifier apg19-hybrid-search
