@@ -1,5 +1,7 @@
 # Hybrid search with BM25 and pgvector in Aurora PostgreSQL
 
+<div align="center">
+
 [![Aurora PostgreSQL 19 preview](https://img.shields.io/badge/Aurora_PostgreSQL-19_preview-4169E1?logo=postgresql&logoColor=white)](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.AuroraPostgreSQL.html)
 [![pg_textsearch 1.4.0](https://img.shields.io/badge/pg__textsearch-1.4.0_BM25-FF6B00)](https://github.com/timescale/pg_textsearch)
 [![pgvector 0.8.6](https://img.shields.io/badge/pgvector-0.8.6_HNSW-4169E1?logo=postgresql&logoColor=white)](https://github.com/pgvector/pgvector)
@@ -11,6 +13,8 @@
 [![Strands Agents](https://img.shields.io/badge/Strands_Agents-SDK-5B5B5B)](https://strandsagents.com/)
 [![Model Context Protocol](https://img.shields.io/badge/MCP-tool-000000?logo=modelcontextprotocol&logoColor=white)](https://modelcontextprotocol.io/)
 [![Cohere Embed v4 and Rerank 3.5](https://img.shields.io/badge/Cohere-Embed_v4_and_Rerank_3.5-39594D)](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-embed-v4.html)
+
+</div>
 
 Build keyword, semantic and hybrid search over 553,911 product listings in Amazon Aurora
 PostgreSQL 19, measure each method, and give an AI agent the result as a tool. This is the
