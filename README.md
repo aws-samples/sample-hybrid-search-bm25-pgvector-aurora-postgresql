@@ -11,8 +11,6 @@
 [![Strands Agents](https://img.shields.io/badge/Strands_Agents-SDK-5B5B5B)](https://strandsagents.com/)
 [![Model Context Protocol](https://img.shields.io/badge/MCP-tool-000000?logo=modelcontextprotocol&logoColor=white)](https://modelcontextprotocol.io/)
 [![Cohere Embed v4 and Rerank 3.5](https://img.shields.io/badge/Cohere-Embed_v4_and_Rerank_3.5-39594D)](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-embed-v4.html)
-[![AWS Lambda](https://img.shields.io/badge/AWS_Lambda-ED7100)](https://aws.amazon.com/lambda/)
-[![AWS CloudFormation](https://img.shields.io/badge/AWS_CloudFormation-E7157B)](https://aws.amazon.com/cloudformation/)
 
 Build keyword, semantic and hybrid search over 553,911 product listings in Amazon Aurora
 PostgreSQL 19, measure each method, and give an AI agent the result as a tool. This is the
