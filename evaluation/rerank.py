@@ -70,7 +70,7 @@ def monitor_example(conn: psycopg.Connection) -> None:
     """Print Figure 3 independently of the shopping and part-number evaluations."""
     examples = conn.execute("SELECT query_text, embedding::text FROM example_query").fetchall()
     if len(examples) != 1:
-        raise ValueError("Expected one example_query row. Run sql/example_query.sql first.")
+        raise ValueError("Expected one example_query row. Run sql/04a_example_query.sql first.")
     query, embedding = examples[0]
     rows = conn.execute(
         "SELECT h.product_id, h.title, left(p.search_text, %s) "

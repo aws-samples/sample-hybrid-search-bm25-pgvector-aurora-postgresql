@@ -92,6 +92,13 @@ FROM queries AS q
 CROSS JOIN LATERAL hybrid_search(q.query_text, q.embedding, 50) AS h;
 \timing off
 
+-- What there is to score: judged products, queries, and queries with no positive label
+SELECT count(DISTINCT product_id) AS judged_products,
+       count(DISTINCT query_id) AS judged_queries,
+       count(DISTINCT query_id) - count(DISTINCT query_id) FILTER (WHERE grade > 0)
+           AS queries_without_a_positive
+FROM judgments;
+
 -- Scoreboard. Condensed nDCG@10 keeps only judged products, in each method's order, and scores
 -- the first 10 with ESCI gains: exact 1.0, substitute 0.1, complement 0.01, irrelevant 0.
 -- Unjudged products are unknown, not irrelevant. Queries with no positive gain are excluded.

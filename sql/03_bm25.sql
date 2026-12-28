@@ -47,6 +47,12 @@ WHERE p.search_document @@ q.tsq
 ORDER BY ts_rank_cd(p.search_document, q.tsq) DESC, p.product_id
 LIMIT 10;
 
+-- Why the Sony TV leads: ts_rank_cd rewards repetition, and this listing repeats one term
+SELECT left(title, 40) AS title,
+       regexp_count(search_text, '\m4K\M', 1, 'i') AS times_4k
+FROM products
+WHERE product_id = 1115480;
+
 -- Rows the baseline had to rank
 WITH query AS (
     SELECT string_agg(quote_literal(term), ' | ')::tsquery AS tsq

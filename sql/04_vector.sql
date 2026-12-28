@@ -16,7 +16,7 @@ RESET max_parallel_maintenance_workers;
 SELECT pg_size_pretty(pg_relation_size('products_embedding_hnsw')) AS hnsw_size;
 
 -- "27 inch 4K monitor USB-C 90W laptop charging", with its stored embedding
-\ir example_query.sql
+\ir 04a_example_query.sql
 SET hnsw.ef_search = 100;
 SELECT p.product_id, left(p.title, 70) AS title,
        p.embedding <=> (

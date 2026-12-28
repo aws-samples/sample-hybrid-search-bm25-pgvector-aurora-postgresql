@@ -86,3 +86,22 @@ SELECT h.product_id, left(h.title, 60) AS title,
 FROM example_query AS q
 CROSS JOIN LATERAL hybrid_search(q.query_text, q.embedding) AS h
 ORDER BY h.rrf_score DESC, h.product_id;
+
+-- Both input lists, as Figure 2 draws them: ranks come from the function itself
+SELECT 'BM25' AS list, h.keyword_rank AS rank, h.product_id, left(h.title, 60) AS title
+FROM example_query AS q
+CROSS JOIN LATERAL hybrid_search(q.query_text, q.embedding, 100) AS h
+WHERE h.keyword_rank <= 6
+UNION ALL
+SELECT 'Semantic', h.semantic_rank, h.product_id, left(h.title, 60)
+FROM example_query AS q
+CROSS JOIN LATERAL hybrid_search(q.query_text, q.embedding, 100) AS h
+WHERE h.semantic_rank <= 3 OR h.product_id = 1551237
+ORDER BY list, rank;
+
+-- The charging power each listing states. Figure 3's top three, then the agent's alternatives.
+SELECT product_id, left(title, 40) AS title,
+       (regexp_match(search_text, '\m(\d+W)\M'))[1] AS states
+FROM products
+WHERE product_id IN (1535553, 1551237, 1408222, 1550613, 1529740)
+ORDER BY array_position(ARRAY[1535553, 1551237, 1408222, 1550613, 1529740]::bigint[], product_id);

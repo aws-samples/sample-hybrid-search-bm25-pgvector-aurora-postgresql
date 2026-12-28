@@ -26,3 +26,18 @@ SELECT r.rolname, r.rolcanlogin,
            'hybrid_search(text, vector, int, float8, float8, int)', 'EXECUTE') AS runs_search
 FROM pg_roles AS r
 WHERE r.rolname = 'search_tool';
+
+-- Prove it: sign in as the role inside a transaction, read a row, and attempt a write
+BEGIN;
+GRANT search_tool TO CURRENT_USER WITH SET TRUE;
+SET LOCAL ROLE search_tool;
+SELECT count(*) AS readable_rows FROM (SELECT 1 FROM products LIMIT 1) AS one_row;
+DO $$
+BEGIN
+    UPDATE products SET title = title WHERE product_id = 1551237;
+    RAISE EXCEPTION 'search_tool can write to products; check its grants';
+EXCEPTION WHEN insufficient_privilege THEN
+    RAISE NOTICE 'UPDATE denied, as expected: %', SQLERRM;
+END
+$$;
+ROLLBACK;
