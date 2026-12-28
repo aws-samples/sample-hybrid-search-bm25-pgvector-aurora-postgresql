@@ -149,6 +149,10 @@ Resources:
           ToPort: 443
           CidrIp: !Ref VpcCidr
           Description: HTTPS from the VPC
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 127.0.0.1/32
+          Description: No outbound traffic (replaces the default allow-all rule)
       Tags:
         - {Key: Name, Value: !Sub "${AWS::StackName}-endpoints"}
 
@@ -171,6 +175,10 @@ Resources:
     Properties:
       GroupDescription: Aurora PostgreSQL cluster - PostgreSQL from the client host only
       VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 127.0.0.1/32
+          Description: No outbound traffic (replaces the default allow-all rule)
       Tags:
         - {Key: Name, Value: !Sub "${AWS::StackName}-db"}
 

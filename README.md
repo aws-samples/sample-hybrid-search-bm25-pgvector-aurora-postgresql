@@ -483,9 +483,9 @@ per use.
   and run `hybrid_search()` but can't write.
 - AgentCore Gateway accepts only requests signed with AWS Signature Version 4.
 
-This is sample code. Review it against your own security requirements before using any of it in
-production. To report a security issue, see
-[CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications).
+This is sample code, for non-production usage. Work with your security and legal teams to meet your
+organizational security, regulatory and compliance requirements before deployment. To report a
+security issue, see [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications).
 
 ## Contributing
 

@@ -141,6 +141,10 @@ Resources:
           ToPort: 443
           SourceSecurityGroupId: !Ref LambdaSecurityGroup
           Description: search_products Lambda
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 127.0.0.1/32
+          Description: No outbound traffic (replaces the default allow-all rule)
       Tags:
         - Key: Name
           Value: !Sub ${ResourcePrefix}-endpoints
